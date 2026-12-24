@@ -1,0 +1,117 @@
+// Package config loads the hook settings file.
+package config
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"time"
+)
+
+// DefaultScannerImage is the grype image the hook runs. Pin a digest in production
+// (for example ghcr.io/anchore/grype:v0.121.2@sha256:...).
+const DefaultScannerImage = "ghcr.io/anchore/grype:v0.121.2"
+
+// Policy values for OnScanError.
+const (
+	OnErrorBlock = "block"
+	OnErrorAllow = "allow"
+)
+
+// Duration is a time.Duration that (un)marshals as a Go duration string ("2m", "168h").
+type Duration time.Duration
+
+func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+
+func (d *Duration) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("duration must be a string like \"2m\": %w", err)
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
+}
+
+// Config is the content of the settings file. Every field is optional.
+type Config struct {
+	// Threshold blocks a container when a match has a CVSS base score strictly above it.
+	Threshold float64 `json:"threshold"`
+	// OnlyFixed ignores matches that have no fixed version available.
+	OnlyFixed bool `json:"onlyFixed"`
+	// Ignore lists vulnerability IDs (CVE-..., GHSA-...) that never block.
+	Ignore []string `json:"ignore,omitempty"`
+	// ScannerImage is the grype image; it must already be present locally (the hook never pulls).
+	ScannerImage string `json:"scannerImage"`
+	// DBVolume is the podman volume holding the grype vulnerability DB.
+	DBVolume string `json:"dbVolume"`
+	// Timeout bounds a single scan.
+	Timeout Duration `json:"timeout"`
+	// OnScanError is "block" or "allow": what to do when the scan fails or times out.
+	OnScanError string `json:"onScanError"`
+	// StateDir holds cache/ (scan results per image) and reports/ (blocked containers).
+	// Empty: <graphroot>/../podman-security-hook, next to the container storage.
+	StateDir string `json:"stateDir,omitempty"`
+	// NotifyTTY also writes the verdict to the terminal of the podman command, because
+	// podman does not show a hook's stderr.
+	NotifyTTY bool `json:"notifyTTY"`
+	// CacheTTL expires cache entries when the DB version can't be read (non-local volume driver).
+	CacheTTL Duration `json:"cacheTTL"`
+	// Podman is the podman executable used for the nested scan.
+	Podman string `json:"podman"`
+}
+
+// Default returns the built-in settings.
+func Default() Config {
+	return Config{
+		Threshold:    7.0,
+		ScannerImage: DefaultScannerImage,
+		DBVolume:     "podman-security-hook-db",
+		Timeout:      Duration(2 * time.Minute),
+		OnScanError:  OnErrorBlock,
+		CacheTTL:     Duration(7 * 24 * time.Hour),
+		Podman:       "podman",
+		NotifyTTY:    true,
+	}
+}
+
+// Load reads path on top of the defaults. A missing file is not an error.
+func Load(path string) (Config, error) {
+	c := Default()
+	if path == "" {
+		return c, nil
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return c, nil
+	}
+	if err != nil {
+		return c, err
+	}
+	if err := json.Unmarshal(b, &c); err != nil {
+		return c, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return c, c.Validate()
+}
+
+// Validate checks the values that can't be fixed by a default.
+func (c Config) Validate() error {
+	if c.OnScanError != OnErrorBlock && c.OnScanError != OnErrorAllow {
+		return fmt.Errorf("onScanError must be %q or %q, got %q", OnErrorBlock, OnErrorAllow, c.OnScanError)
+	}
+	if c.Threshold < 0 || c.Threshold > 10 {
+		return fmt.Errorf("threshold must be between 0 and 10, got %v", c.Threshold)
+	}
+	if c.ScannerImage == "" || c.DBVolume == "" || c.Podman == "" {
+		return errors.New("scannerImage, dbVolume and podman must not be empty")
+	}
+	if c.Timeout <= 0 {
+		return errors.New("timeout must be positive")
+	}
+	return nil
+}
