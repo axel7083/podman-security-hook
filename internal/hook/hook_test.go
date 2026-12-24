@@ -86,7 +86,7 @@ func (f *fixture) hook() *Hook {
 			}
 			return f.result, f.scanErr
 		},
-		OpenTTY: func() (io.WriteCloser, error) { return nopCloser{&f.tty}, nil },
+		CallerOutput: func() (io.WriteCloser, error) { return nopCloser{&f.tty}, nil },
 	}
 }
 
@@ -159,6 +159,25 @@ func TestUserSkip(t *testing.T) {
 	in := f.spec(`"io.podman-security-hook.skip":"true"`, `"sh"`)
 	if err := f.hook().Run(bytes.NewReader(in)); err != nil || f.scans != 0 || !bytes.Equal(f.stdout.Bytes(), in) {
 		t.Errorf("err = %v, scans = %d", err, f.scans)
+	}
+}
+
+func TestSkipNotAllowed(t *testing.T) {
+	f := newFixture(t)
+	f.cfg.AllowSkip = false
+	in := f.spec(`"io.podman-security-hook.skip":"true"`, `"sh"`)
+	if err := f.hook().Run(bytes.NewReader(in)); !errors.Is(err, ErrBlocked) || f.scans != 1 {
+		t.Errorf("err = %v, scans = %d", err, f.scans)
+	}
+	if out := f.tty.String(); !strings.Contains(out, "CVE-2026-1") || strings.Contains(out, "annotation") {
+		t.Errorf("the message must explain the block without the bypass: %q", out)
+	}
+
+	// A fake scanner whose image can't be resolved (--rootfs) is a bypass too.
+	f.rootPath = t.TempDir()
+	in = f.spec(`"io.podman-security-hook.scanner":"true"`, `"/grype","dir:/scan"`)
+	if err := f.hook().Run(bytes.NewReader(in)); err == nil {
+		t.Error("fake scanner was not blocked")
 	}
 }
 

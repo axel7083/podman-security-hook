@@ -12,6 +12,7 @@ func TestSkipRules(t *testing.T) {
 		{"user skip", `{"root":{"path":"/r"},"annotations":{"io.podman-security-hook.skip":"TRUE"}}`, true, false},
 		{"skip false", `{"root":{"path":"/r"},"annotations":{"io.podman-security-hook.skip":"false"}}`, false, false},
 		{"scanner", `{"root":{"path":"/r"},"process":{"args":["/grype","dir:/scan","-o","json"]},"annotations":{"io.podman-security-hook.scanner":"true"}}`, false, true},
+		{"DB update", `{"root":{"path":"/r"},"process":{"args":["/grype","db","update"]},"annotations":{"io.podman-security-hook.scanner":"true"}}`, false, true},
 		{"scanner annotation, other process", `{"root":{"path":"/r"},"process":{"args":["sh"]},"annotations":{"io.podman-security-hook.scanner":"true"}}`, false, false},
 		{"grype without annotation", `{"root":{"path":"/r"},"process":{"args":["/grype","dir:/scan"]}}`, false, false},
 	}

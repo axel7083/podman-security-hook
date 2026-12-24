@@ -10,7 +10,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -103,7 +102,7 @@ func loadConfig(fs *flag.FlagSet, args []string) (config.Config, error) {
 	if err := fs.Parse(args); err != nil {
 		return config.Config{}, err
 	}
-	return config.Load(*path)
+	return config.LoadWithPolicy(*path, install.DefaultPaths(false, "").Config)
 }
 
 func runHook(args []string) error {
@@ -112,23 +111,23 @@ func runHook(args []string) error {
 	verbose := fs.Bool("verbose", false, "log decisions to stderr")
 	cfg, err := loadConfig(fs, args)
 	h := &hook.Hook{
-		Config:  cfg,
-		Verbose: *verbose,
-		Stdout:  os.Stdout,
-		Stderr:  os.Stderr,
-		BaseEnv: os.Environ(),
-		Getwd:   os.Getwd,
-		Now:     time.Now,
-		Ident:   podmanenv.Detect,
-		Scan:    scanner.Scan,
-		OpenTTY: func() (io.WriteCloser, error) { return os.OpenFile("/dev/tty", os.O_WRONLY, 0) },
+		Config:       cfg,
+		Verbose:      *verbose,
+		Stdout:       os.Stdout,
+		Stderr:       os.Stderr,
+		BaseEnv:      os.Environ(),
+		Getwd:        os.Getwd,
+		Now:          time.Now,
+		Ident:        podmanenv.Detect,
+		Scan:         scanner.Scan,
+		CallerOutput: openCallerOutput,
 	}
 	if *rootful {
 		// The user namespace can't tell rootful podman inside a container from rootless.
 		h.Ident = func() podmanenv.Identity { return podmanenv.Identity{} }
 	}
 	if err != nil {
-		h.Config, h.ConfigErr = config.Default(), err
+		h.ConfigErr = err
 	}
 	err = h.Run(os.Stdin)
 	if err != nil {
@@ -272,9 +271,13 @@ func podmanOutput(cfg config.Config, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 
-// skipHook keeps the hook away from the DB maintenance containers: they must run even when
-// the DB is missing or stale.
-var skipHook = "--annotation=" + spec.AnnotationSkip + "=true"
+// ownContainer keeps the hook away from the DB maintenance containers: they must run even
+// when the DB is missing or stale, and when allowSkip is false. The skip annotation is for
+// hooks up to v0.1.0, which may still be active during an upgrade.
+var ownContainer = []string{
+	"--annotation=" + spec.AnnotationScanner + "=true",
+	"--annotation=" + spec.AnnotationSkip + "=true",
+}
 
 func dbUpdate(cfg config.Config) error {
 	if _, err := podmanOutput(cfg, "image", "exists", cfg.ScannerImage); err != nil {
@@ -286,8 +289,8 @@ func dbUpdate(cfg config.Config) error {
 		return err
 	}
 	// Results cached with the previous DB are invalidated by digest on the next start.
-	return podman(cfg, "run", "--rm", "--pull=never", "--security-opt", "label=disable", skipHook,
-		"-e", "GRYPE_DB_CACHE_DIR=/db", "-v", cfg.DBVolume+":/db", cfg.ScannerImage, "db", "update")
+	return podman(cfg, append(append([]string{"run", "--rm", "--pull=never", "--security-opt", "label=disable"}, ownContainer...),
+		"-e", "GRYPE_DB_CACHE_DIR=/db", "-v", cfg.DBVolume+":/db", cfg.ScannerImage, "db", "update")...)
 }
 
 func runDB(args []string) error {
@@ -311,8 +314,8 @@ func runDB(args []string) error {
 			return err
 		}
 		fmt.Printf("volume %s\ndigest %s\n", cfg.DBVolume, d)
-		return podman(cfg, "run", "--rm", "--pull=never", "--network=none", "--security-opt", "label=disable", skipHook,
-			"-e", "GRYPE_DB_CACHE_DIR=/db", "-v", cfg.DBVolume+":/db:ro", cfg.ScannerImage, "db", "status")
+		return podman(cfg, append(append([]string{"run", "--rm", "--pull=never", "--network=none", "--security-opt", "label=disable"}, ownContainer...),
+			"-e", "GRYPE_DB_CACHE_DIR=/db", "-v", cfg.DBVolume+":/db:ro", cfg.ScannerImage, "db", "status")...)
 	}
 	return fmt.Errorf("unknown db command %q", args[0])
 }

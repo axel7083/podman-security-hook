@@ -25,3 +25,29 @@ func TestLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminPolicy(t *testing.T) {
+	dir := t.TempDir()
+	user, system := filepath.Join(dir, "user.json"), filepath.Join(dir, "system.json")
+	cases := []struct {
+		name, user, system string
+		allow, err         bool
+	}{
+		{"no system file", `{}`, "", true, false},
+		{"user disables it", `{"allowSkip":false}`, "", false, false},
+		{"admin disables it", `{"allowSkip":true}`, `{"allowSkip":false}`, false, false},
+		{"broken user file doesn't lift it", `{`, `{"allowSkip":false}`, false, true},
+		{"broken system file", `{}`, `{`, false, true},
+	}
+	for _, c := range cases {
+		os.WriteFile(user, []byte(c.user), 0o644)
+		os.Remove(system)
+		if c.system != "" {
+			os.WriteFile(system, []byte(c.system), 0o644)
+		}
+		got, err := LoadWithPolicy(user, system)
+		if got.AllowSkip != c.allow || (err != nil) != c.err {
+			t.Errorf("%s: allowSkip = %v, err = %v", c.name, got.AllowSkip, err)
+		}
+	}
+}

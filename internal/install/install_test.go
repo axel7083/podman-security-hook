@@ -83,7 +83,7 @@ func TestQuadletFollowsSettings(t *testing.T) {
 	for _, want := range []string{
 		"Image=example.com/grype@sha256:abc\n",
 		"Volume=my-db:/db\n",
-		"Annotation=io.podman-security-hook.skip=true\n", // or the hook blocks its own DB update
+		"Annotation=io.podman-security-hook.scanner=true ", // or the hook blocks its own DB update
 	} {
 		if !strings.Contains(q, want) {
 			t.Errorf("missing %q in:\n%s", want, q)
