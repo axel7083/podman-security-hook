@@ -1,3 +1,4 @@
 /dist/
 /podman-security-hook
 *.exe
+/rpm/*.tar.*

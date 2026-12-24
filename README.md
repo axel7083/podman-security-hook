@@ -31,7 +31,7 @@ sudo dnf install podman-security-hook
 podman-security-hook install       # enable it for your user; with sudo: for rootful podman
 ```
 
-`dnf upgrade` then keeps the hook up to date. The package builds every commit on `main`. Installing it enables
+`dnf upgrade` then keeps the hook up to date. Each published release is built. Installing it enables
 nothing by itself: each user runs `podman-security-hook install`. Run `podman-security-hook uninstall` before
 `dnf remove`; if you forget, podman ignores the leftover hook and
 containers start without being scanned.
@@ -239,3 +239,18 @@ The `cmd` package builds for Linux only; the `internal` packages also build and 
 Releases: push a `v*` tag. GitHub Actions runs GoReleaser and creates a draft release with
 `podman-security-hook_linux_{amd64,arm64}.tar.gz`, `checksums.txt` and the two `install-machine` scripts. Archive
 names carry no version, so `releases/latest/download/...` always works.
+
+### The RPM
+
+When a draft release is published, [Packit](https://packit.dev) has COPR build it into
+[`axel7083/podman-security-hook`](https://copr.fedorainfracloud.org/coprs/axel7083/podman-security-hook/)
+(`.packit.yaml`). Pre-releases are refused. That COPR project gives Packit the `builder` role and lists this
+repository in its *Packit allowed forge projects*, so this repository holds no COPR token. It also means that anyone
+who can write to this repository can publish a package.
+
+To build the RPM of any commit yourself:
+
+```sh
+make -f .copr/Makefile srpm outdir=/tmp/rpm
+sudo dnf builddep /tmp/rpm/*.src.rpm && rpmbuild --rebuild /tmp/rpm/*.src.rpm
+```

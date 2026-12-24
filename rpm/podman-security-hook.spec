@@ -1,4 +1,5 @@
 # .copr/srpm.sh fills in the version and the commit.
+%global commit none
 %global debug_package %{nil}
 
 Name:           podman-security-hook
@@ -28,7 +29,7 @@ rootful podman.
 
 %build
 export CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off
-go build -trimpath -ldflags "-X main.version=%{version} -X main.commit=@COMMIT@ -X main.packaged=true" \
+go build -trimpath -ldflags "-X main.version=%{version} -X main.commit=%{commit} -X main.packaged=true" \
     -o %{name} ./cmd/%{name}
 
 %install
