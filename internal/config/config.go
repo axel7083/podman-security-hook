@@ -18,7 +18,9 @@ const DefaultScannerImage = "ghcr.io/anchore/grype:v0.121.2"
 
 // DefaultDB is the default DBVolume. The RPM sets a directory shared by every user
 // (-ldflags "-X ...").
-var DefaultDB = "podman-security-hook-db"
+var DefaultDB = volumeDB
+
+const volumeDB = "podman-security-hook-db"
 
 // Policy values for OnScanError.
 const (
@@ -113,6 +115,11 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return c, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if c.DBVolume == volumeDB {
+		// install writes every default to the settings file. With the RPM, that must not keep
+		// using a volume that nothing updates and other users don't have.
+		c.DBVolume = DefaultDB
+	}
 	return c, c.Validate()
 }
 
@@ -150,6 +157,9 @@ func (c Config) Validate() error {
 	}
 	if c.ScannerImage == "" || c.DBVolume == "" || c.Podman == "" {
 		return errors.New("scannerImage, dbVolume and podman must not be empty")
+	}
+	if c.DBWait < 0 {
+		return errors.New("dbWait must not be negative")
 	}
 	if c.Timeout <= 0 {
 		return errors.New("timeout must be positive")

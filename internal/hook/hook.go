@@ -225,7 +225,7 @@ func (i *invocation) sharedDB() (dir, digest string, err error) {
 	deadline := i.Now().Add(time.Duration(i.Config.DBWait))
 	for told := false; ; told = true {
 		dir, digest, err = scanner.SharedDB(i.Config.DBVolume)
-		if !errors.Is(err, scanner.ErrDBLoading) || i.Now().After(deadline) {
+		if !errors.Is(err, scanner.ErrDBLoading) || !i.Now().Before(deadline) {
 			return dir, digest, err
 		}
 		if !told {

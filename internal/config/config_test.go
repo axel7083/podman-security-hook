@@ -18,7 +18,7 @@ func TestLoad(t *testing.T) {
 	if err != nil || c.Threshold != 9 || time.Duration(c.Timeout) != 30*time.Second || !c.OnlyFixed || c.DBVolume == "" {
 		t.Errorf("got %+v %v", c, err)
 	}
-	for _, bad := range []string{`{"onScanError":"maybe"}`, `{"threshold":11}`, `{"timeout":"soon"}`, `{"timeout":5}`, `{"only_fixed":true}`} {
+	for _, bad := range []string{`{"onScanError":"maybe"}`, `{"threshold":11}`, `{"timeout":"soon"}`, `{"timeout":5}`, `{"only_fixed":true}`, `{"dbWait":"-1s"}`} {
 		os.WriteFile(p, []byte(bad), 0o644)
 		if _, err := Load(p); err == nil {
 			t.Errorf("%s: expected an error", bad)
@@ -48,6 +48,18 @@ func TestAdminPolicy(t *testing.T) {
 		got, err := LoadWithPolicy(user, system)
 		if got.AllowSkip != c.allow || (err != nil) != c.err {
 			t.Errorf("%s: allowSkip = %v, err = %v", c.name, got.AllowSkip, err)
+		}
+	}
+}
+
+func TestOldDefaultDBFollowsThePackage(t *testing.T) {
+	defer func(old string) { DefaultDB = old }(DefaultDB)
+	DefaultDB = "/var/lib/shared/db"
+	p := filepath.Join(t.TempDir(), "c.json")
+	for in, want := range map[string]string{volumeDB: DefaultDB, "my-volume": "my-volume"} {
+		os.WriteFile(p, []byte(`{"dbVolume":"`+in+`"}`), 0o644)
+		if c, err := Load(p); err != nil || c.DBVolume != want {
+			t.Errorf("%s: got %q, %v", in, c.DBVolume, err)
 		}
 	}
 }

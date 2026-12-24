@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/axel7083/podman-security-hook/internal/config"
 	"github.com/axel7083/podman-security-hook/internal/scanner"
@@ -18,7 +19,7 @@ const fakePodman = `#!/bin/sh
 while [ $# -gt 0 ]; do
 	[ "$1" = -v ] && mount=${2%%:*}
 	case "$1" in
-	check) echo "{\"updateAvailable\":$AVAILABLE}"; exit 100 ;;
+	check) [ "$AVAILABLE" = broken ] && { echo oops >&2; exit 1; }; echo "{\"updateAvailable\":$AVAILABLE}"; exit 100 ;;
 	update) [ -n "$DIGEST" ] || exit 1; umask 077; mkdir "$mount/6"; echo "{\"digest\":\"$DIGEST\"}" >"$mount/6/import.json"; exit 0 ;;
 	esac
 	shift
@@ -30,9 +31,17 @@ func TestUpdateSharedDB(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(fakePodman), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	sleep = func(time.Duration) {}
+	defer func() { sleep = time.Sleep }()
+	// A symlinked directory, as when the DB was moved to another disk.
 	base := filepath.Join(t.TempDir(), "lib")
+	if err := os.Symlink(t.TempDir(), base); err != nil {
+		t.Fatal(err)
+	}
 	cfg := config.Default()
 	cfg.Podman, cfg.DBVolume, cfg.Timeout = bin, filepath.Join(base, "db"), 1
+
+	os.Mkdir(filepath.Join(base, "db-interrupted"), 0o700)
 
 	step := func(name, available, digest, want string, wantErr bool) string {
 		t.Helper()
@@ -64,6 +73,6 @@ func TestUpdateSharedDB(t *testing.T) {
 		t.Error("the DB was replaced without an update")
 	}
 	step("failed update keeps the DB", "true", "", "one", true)
-	os.Mkdir(filepath.Join(base, "db-interrupted"), 0o700)
 	step("update", "true", "two", "two", false)
+	step("unreadable DB is replaced", "broken", "three", "three", false)
 }

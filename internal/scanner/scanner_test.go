@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -113,6 +114,15 @@ func TestSharedDB(t *testing.T) {
 	}
 	dir := filepath.Join(base, "db-123")
 	os.MkdirAll(filepath.Join(dir, "6"), 0o755)
+	if _, _, err := SharedDB(link); err != ErrNoDB {
+		t.Errorf("leftover of an interrupted download: %v", err)
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
 	if _, _, err := SharedDB(link); err != ErrDBLoading {
 		t.Errorf("first download: %v", err)
 	}

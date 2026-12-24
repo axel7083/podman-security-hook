@@ -88,8 +88,8 @@ func main() {
 // errReported means the message was already printed.
 var errReported = errors.New("reported")
 
-// defaultConfigPath is the user's own settings file after an install by that user, and the
-// system one otherwise. A hook enabled for every user always gets the system one: rootless
+// defaultConfigPath is the user's own settings file while that user's own install is active,
+// and the system one otherwise, as for the hook. A hook enabled for every user always gets the system one: rootless
 // podman runs hooks as root in its user namespace.
 func defaultConfigPath() string {
 	system := install.DefaultPaths(false, "").Config
@@ -97,11 +97,11 @@ func defaultConfigPath() string {
 		return system
 	}
 	home, _ := os.UserHomeDir()
-	own := install.DefaultPaths(true, home).Config
-	if _, err := os.Stat(own); err != nil {
+	own := install.DefaultPaths(true, home)
+	if _, err := os.Stat(filepath.Join(own.HooksDir, install.HookFileName)); err != nil {
 		return system
 	}
-	return own
+	return own.Config
 }
 
 func loadConfig(fs *flag.FlagSet, args []string) (config.Config, error) {
@@ -244,7 +244,15 @@ func runUninstall(args []string) error {
 		if err := systemctl("disable", "--now", install.TimerName); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
-		defer func() { _ = systemctl("daemon-reload") }()
+		defer func() {
+			_ = systemctl("daemon-reload")
+			if packaged == "true" && p.Rootful {
+				// The package has a timer of the same name, which was disabled too.
+				if err := systemctl("enable", "--now", install.TimerName); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+				}
+			}
+		}()
 	}
 	return install.Uninstall(p, os.Stdout)
 }
@@ -285,7 +293,7 @@ func dbUpdate(cfg config.Config) error {
 		return err
 	}
 	// Results cached with the previous DB are invalidated by digest on the next start.
-	return grypeDB(cfg, cfg.DBVolume+":/db", "update")
+	return grypeDB(cfg, cfg.DBVolume+":/db", true, "update")
 }
 
 func ensureImage(cfg config.Config) error {
@@ -296,14 +304,17 @@ func ensureImage(cfg config.Config) error {
 }
 
 // grypeDBCommand prepares "grype db ARGS" with the DB mount given.
-func grypeDBCommand(cfg config.Config, mount string, args ...string) *exec.Cmd {
+func grypeDBCommand(cfg config.Config, mount string, network bool, args ...string) *exec.Cmd {
 	a := append([]string{"run", "--rm", "--pull=never", "--security-opt", "label=disable"}, ownContainer...)
-	a = append(a, "-e", "GRYPE_DB_CACHE_DIR=/db", "-v", mount, cfg.ScannerImage, "db")
+	if !network {
+		a = append(a, "--network=none")
+	}
+	a = append(a, "-e", "GRYPE_CHECK_FOR_APP_UPDATE=false", "-e", "GRYPE_DB_CACHE_DIR=/db", "-v", mount, cfg.ScannerImage, "db")
 	return exec.Command(cfg.Podman, append(a, args...)...)
 }
 
-func grypeDB(cfg config.Config, mount string, args ...string) error {
-	cmd := grypeDBCommand(cfg, mount, args...)
+func grypeDB(cfg config.Config, mount string, network bool, args ...string) error {
+	cmd := grypeDBCommand(cfg, mount, network, args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -334,7 +345,10 @@ func runDB(args []string) error {
 			return err
 		}
 		fmt.Printf("DB     %s\ndigest %s\n", mount, digest)
-		return grypeDB(cfg, mount+":/db:ro", "status")
+		if err := ensureImage(cfg); err != nil { // the DB service pulls it for root only
+			return err
+		}
+		return grypeDB(cfg, mount+":/db:ro", false, "status")
 	}
 	return fmt.Errorf("unknown db command %q", args[0])
 }

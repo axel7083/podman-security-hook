@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -93,7 +94,7 @@ func Scan(ctx context.Context, o Options) (*Result, error) {
 	if o.Notify != nil {
 		o.Notify("pulling the scanner image " + o.Image)
 	}
-	pullCtx, cancel := context.WithTimeout(ctx, pullTimeout)
+	pullCtx, cancel := context.WithTimeout(ctx, PullTimeout)
 	defer cancel()
 	pull := exec.CommandContext(pullCtx, o.Podman, "pull", "-q", o.Image)
 	pull.Env = o.Env
@@ -103,7 +104,8 @@ func Scan(ctx context.Context, o Options) (*Result, error) {
 	return scanOnce(ctx, o)
 }
 
-const pullTimeout = 3 * time.Minute
+// PullTimeout bounds the pull of a missing scanner image.
+const PullTimeout = 3 * time.Minute
 
 func imageMissing(ctx context.Context, o Options) bool {
 	ctx, cancel := context.WithTimeout(ctx, stopGrace)
@@ -248,15 +250,26 @@ var ErrNoDB = errors.New("the vulnerability DB is not loaded; run: podman-securi
 // ErrDBLoading means a shared DB is being downloaded for the first time.
 var ErrDBLoading = errors.New("the vulnerability DB is still being downloaded for the first time; try again in a few minutes")
 
-// StagingPattern names the directories, beside a shared DB, that new versions load in.
+// StagingPattern names the directories, beside a shared DB, that new versions load in. They
+// are locked meanwhile, which tells a download from the leftover of an interrupted one.
 const StagingPattern = "db-*"
+
+func locked(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
 
 // SharedDB resolves the shared DB at link to its current version, and returns its digest.
 // Mounting the resolved directory keeps a scan on that version during an update.
 func SharedDB(link string) (dir, digest string, err error) {
 	dir, err = filepath.EvalSymlinks(link)
 	if errors.Is(err, fs.ErrNotExist) {
-		if m, _ := filepath.Glob(filepath.Join(filepath.Dir(link), StagingPattern)); len(m) > 0 {
+		m, _ := filepath.Glob(filepath.Join(filepath.Dir(link), StagingPattern))
+		if slices.ContainsFunc(m, locked) {
 			return "", "", ErrDBLoading
 		}
 		return "", "", ErrNoDB

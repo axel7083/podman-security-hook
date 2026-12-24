@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -262,6 +263,12 @@ func TestWaitsForFirstSharedDB(t *testing.T) {
 	f.cfg.DBVolume = filepath.Join(base, "db")
 	staging := filepath.Join(base, "db-1")
 	os.MkdirAll(filepath.Join(staging, "6"), 0o755)
+	lock, err := os.Open(staging) // as the updater does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
 	in := f.spec(``, `"sh"`)
 
 	f.cfg.DBWait = 0
