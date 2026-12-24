@@ -44,3 +44,17 @@ func TestBuildRootful(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildRootfulInContainer(t *testing.T) {
+	env := Build(Identity{Rootless: true, UID: 1234, GID: 1234}, nil, "/var/lib/containers/storage")
+	if !slices.Contains(env, "HOME=/root") || slices.Contains(env, "_CONTAINERS_USERNS_CONFIGURED=done") {
+		t.Errorf("got %v", env)
+	}
+}
+
+func TestFilterCaller(t *testing.T) {
+	got := filterCaller("HOME=/h\x00SECRET=x\x00XDG_DATA_HOME=\x00https_proxy=http://p\x00")
+	if !slices.Equal(got, []string{"HOME=/h", "https_proxy=http://p"}) {
+		t.Errorf("got %v", got)
+	}
+}

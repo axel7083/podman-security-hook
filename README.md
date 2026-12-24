@@ -23,18 +23,25 @@ Error: setting up OCI Hooks: executing [podman-security-hook hook --config ...]:
 Hooks run where podman runs containers: on a Linux host directly, or **inside the podman machine's Linux VM** on
 macOS and Windows. So the binary is Linux-only (`linux/amd64`, `linux/arm64`); hosts get installer scripts.
 
-### Fedora (COPR)
+### Fedora 44 and later (COPR)
 
 ```sh
 sudo dnf copr enable axel7083/podman-security-hook
 sudo dnf install podman-security-hook
-podman-security-hook install       # enable it for your user; with sudo: for rootful podman
 ```
 
-`dnf upgrade` then keeps the hook up to date. Each published release is built. Installing it enables
-nothing by itself: each user runs `podman-security-hook install`. Run `podman-security-hook uninstall` before
-`dnf remove`; if you forget, podman ignores the leftover hook and
-containers start without being scanned.
+That's all: the hook is on for **every user of the machine**, rootless and rootful. The package also starts
+downloading the vulnerability DB in the background (4 GB on disk, shared by all users). It usually takes a few
+minutes; containers started meanwhile wait up to 90 seconds, then are blocked with an explanation.
+
+- **Settings:** `/etc/podman-security-hook/config.json`, for the whole machine (see [Settings](#settings)).
+- **DB updates:** `podman-security-hook-db.timer`, at boot and every 12 hours. To update now:
+  `sudo systemctl start podman-security-hook-db.service`.
+- **Upgrades** come with `dnf upgrade`; each published release is built.
+- **Removal:** `sudo dnf remove podman-security-hook` turns everything off and deletes the DB. Each user's cache stays
+  in `~/.local/share/containers/podman-security-hook/`.
+- **Used `podman-security-hook install` before?** Your own setup takes precedence over the package. Remove it with
+  `podman-security-hook uninstall`.
 
 ### macOS, Windows (podman machine)
 
@@ -57,7 +64,7 @@ rootless as the machine user, or with `sudo` when the machine is rootful.
 Options: `--version vX.Y.Z` / `-Version` (default: latest), `--binary PATH` / `-Binary` (a local build instead
 of a download), `--skip-db` / `-SkipDb`. Rerun after `podman machine init` or `reset`, which create a fresh VM.
 
-### Linux host
+### Other Linux hosts
 
 Download `podman-security-hook_linux_<arch>.tar.gz` from the release, then:
 
@@ -66,7 +73,7 @@ podman-security-hook install       # as your user: rootless podman
 sudo podman-security-hook install  # as root: rootful podman
 ```
 
-### What install does
+### What install does (without the RPM)
 
 `install` pulls the scanner image and loads the vulnerability DB first (`--skip-db` to leave that to the timer
 below), because once the hook is active every container start needs the DB. Then it copies the binary and writes a settings
@@ -78,7 +85,7 @@ also reads `/etc/containers/containers.conf.d` and would load the hook for every
 
 | | rootless | rootful |
 |---|---|---|
-| binary (RPM: `/usr/bin/podman-security-hook`) | `~/.local/libexec/podman-security-hook` | `/usr/local/libexec/podman-security-hook` |
+| binary | `~/.local/libexec/podman-security-hook` | `/usr/local/libexec/podman-security-hook` |
 | settings | `~/.config/podman-security-hook/config.json` | `/etc/podman-security-hook/config.json` |
 | hook JSON | `~/.config/containers/oci/hooks.d/` | `/etc/containers/oci/hooks.d/` |
 | `hooks_dir` drop-in | `~/.config/containers/containers.conf.d/50-podman-security-hook.conf` | `/etc/containers/containers.rootful.conf.d/50-podman-security-hook.conf` |
@@ -86,7 +93,7 @@ also reads `/etc/containers/containers.conf.d` and would load the hook for every
 | DB update timer | `~/.config/systemd/user/podman-security-hook-db.timer` | `/etc/systemd/system/podman-security-hook-db.timer` |
 | cache and reports | `~/.local/share/containers/podman-security-hook/` | `/var/lib/containers/podman-security-hook/` |
 
-### Automatic DB updates
+### Automatic DB updates (without the RPM)
 
 A [quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) runs `grype db update`, and a
 systemd timer starts it shortly after boot and every 12 hours (00:00 and 12:00). A failed update is retried after
@@ -125,6 +132,7 @@ All fields are optional.
   "ignore": ["CVE-2026-84782"],
   "scannerImage": "ghcr.io/anchore/grype:v0.121.2",
   "dbVolume": "podman-security-hook-db",
+  "dbWait": "90s",
   "timeout": "2m",
   "onScanError": "block",
   "cacheTTL": "168h",
@@ -139,8 +147,11 @@ All fields are optional.
 - `onlyFixed`: ignore matches that have no fixed version. Without it, most base images are blocked by CVEs
   nobody can fix yet.
 - `ignore`: vulnerability IDs that never block. Related IDs count too: ignoring a CVE also ignores its GHSA.
-- `scannerImage`: a full reference to a grype image, registry included. Pin a digest in production (`...:v0.121.2@sha256:...`). The hook never pulls.
+- `scannerImage`: a full reference to a grype image, registry included. Pin a digest in production (`...:v0.121.2@sha256:...`). It is pulled when missing.
 - Unknown or invalid settings block every container, so a typo can't weaken the policy unnoticed.
+- `dbVolume`: a podman volume, or the absolute path of a DB shared by every user. The RPM uses
+  `/var/lib/podman-security-hook/db`.
+- `dbWait`: how long to wait for the first download of a shared DB.
 - `onScanError`: `block` (default) or `allow` when the scan fails, times out, or the DB is missing.
 - `cacheTTL`: only used when the DB version can't be read (non-local volume driver).
 - `stateDir`: overrides the cache/reports location.
@@ -201,7 +212,7 @@ podman run --rm --pull=never --network=none --security-opt label=disable \
 ```
 
 - `label=disable` instead of `:Z`: relabeling would change the SELinux label on the starting container's rootfs.
-- No network, and the DB volume is read-only: the hook never downloads, and concurrent scans can't race on the DB.
+- No network, and the DB volume is read-only: scans never download anything, and concurrent scans can't race on the DB.
 - The hook skips its own scanner container (annotation + `/grype dir:/scan` + image matches `scannerImage`);
   otherwise the nested `podman run` would trigger the hook forever.
 - Rootless: the hook runs as uid 0 inside the user's namespace with only the hook JSON's `env`. It rebuilds
@@ -220,13 +231,14 @@ terminal (`notifyTTY`, which falls back to `/dev/tty`). It also writes a JSON re
 - A `dir:` scan uses grype's directory catalogers, which also read lockfiles and manifests (`package-lock.json`,
   `requirements.txt`). Those can report packages that aren't installed. We found no grype setting to
   force the image catalogers.
-- Tested with podman 6.2 on Linux: rootless on a host, and rootless and rootful in a systemd container. The
+- Tested with podman 6.2 on a Linux host (rootless), and podman 6.2 and 5.8 in containers (rootless and rootful). The
   machine installer scripts are **untested**: no install into a podman machine has completed yet, and the
   PowerShell script is only syntax-checked.
 - With the default `onScanError: block`, new images are blocked when the scan can't run. That includes grype
   rejecting a vulnerability DB it considers too old, for example after a long time offline.
 - Findings without a CVSS score count as 0 and never block.
-- `db update` writes the DB volume while hooks may read it.
+- Without the RPM, `db update` writes the DB volume while hooks may read it. The shared DB is replaced atomically.
+- The shared DB has not been tested with SELinux enforcing yet.
 
 ## Development
 

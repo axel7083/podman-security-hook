@@ -1,0 +1,10 @@
+[Unit]
+Description=Update the podman-security-hook vulnerability DB at boot and every 12 hours
+
+[Timer]
+OnStartupSec=1min
+OnCalendar=00/12:00
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

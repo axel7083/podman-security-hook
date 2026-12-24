@@ -33,16 +33,15 @@ import (
 var (
 	version = "dev"
 	commit  = "none"
-	// packaged is "true" when a system package owns the binary: install then uses it in
-	// place instead of copying it.
+	// packaged is "true" in the RPM, which enables the hook for every user itself.
 	packaged = ""
 )
 
 const usage = `podman-security-hook: block podman containers with vulnerable images.
 
 Usage:
-  podman-security-hook install [--skip-db]                     install the hook for this user (or system-wide as root)
-  podman-security-hook uninstall                              remove the hook (keeps the settings file)
+  podman-security-hook install [--skip-db]                     without the RPM: enable the hook for this user (root: for rootful podman)
+  podman-security-hook uninstall                              undo install (keeps the settings file)
   podman-security-hook db update [--config FILE]              pull the scanner image and refresh the vulnerability DB
   podman-security-hook db status [--config FILE]              show the DB version the hook will use
   podman-security-hook last                                   show why the last container was blocked
@@ -89,12 +88,20 @@ func main() {
 // errReported means the message was already printed.
 var errReported = errors.New("reported")
 
+// defaultConfigPath is the user's own settings file after an install by that user, and the
+// system one otherwise. A hook enabled for every user always gets the system one: rootless
+// podman runs hooks as root in its user namespace.
 func defaultConfigPath() string {
+	system := install.DefaultPaths(false, "").Config
 	if os.Geteuid() == 0 {
-		return install.DefaultPaths(false, "").Config
+		return system
 	}
 	home, _ := os.UserHomeDir()
-	return install.DefaultPaths(true, home).Config
+	own := install.DefaultPaths(true, home).Config
+	if _, err := os.Stat(own); err != nil {
+		return system
+	}
+	return own
 }
 
 func loadConfig(fs *flag.FlagSet, args []string) (config.Config, error) {
@@ -115,7 +122,7 @@ func runHook(args []string) error {
 		Verbose:      *verbose,
 		Stdout:       os.Stdout,
 		Stderr:       os.Stderr,
-		BaseEnv:      os.Environ(),
+		BaseEnv:      append(os.Environ(), podmanenv.CallerEnv()...),
 		Getwd:        os.Getwd,
 		Now:          time.Now,
 		Ident:        podmanenv.Detect,
@@ -137,19 +144,11 @@ func runHook(args []string) error {
 }
 
 func installPaths() (install.Paths, error) {
-	rootless, home := os.Geteuid() != 0, ""
-	if rootless {
-		var err error
-		if home, err = os.UserHomeDir(); err != nil {
-			return install.Paths{}, err
-		}
+	if os.Geteuid() == 0 {
+		return install.DefaultPaths(false, ""), nil
 	}
-	p := install.DefaultPaths(rootless, home)
-	if packaged != "true" {
-		return p, nil
-	}
-	self, err := os.Executable()
-	return p.ForPackage(self), err
+	home, err := os.UserHomeDir()
+	return install.DefaultPaths(true, home), err
 }
 
 func runInstall(args []string) error {
@@ -157,6 +156,9 @@ func runInstall(args []string) error {
 	skipDB := fs.Bool("skip-db", false, "don't wait for the scanner image and vulnerability DB (the timer loads them)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if packaged == "true" {
+		return errors.New("nothing to do: the package already enables the hook for every user.\nSettings are in /etc/podman-security-hook/config.json. If you used install before, run uninstall to remove your own setup")
 	}
 	p, err := installPaths()
 	if err != nil {
@@ -190,13 +192,6 @@ func runInstall(args []string) error {
 	}
 	if err := install.Run(p, cfg, self, os.Stdout); err != nil {
 		return err
-	}
-	if p.Packaged {
-		// Left by an earlier install without the package; nothing runs it any more.
-		home, _ := os.UserHomeDir()
-		if old := install.DefaultPaths(!p.Rootful, home).Binary; os.Remove(old) == nil {
-			fmt.Println("removed the old copy", old)
-		}
 	}
 	if err := enableTimer(); err != nil {
 		// The hook itself works without systemd.
@@ -280,17 +275,37 @@ var ownContainer = []string{
 }
 
 func dbUpdate(cfg config.Config) error {
-	if _, err := podmanOutput(cfg, "image", "exists", cfg.ScannerImage); err != nil {
-		if err := podman(cfg, "pull", cfg.ScannerImage); err != nil {
-			return err
-		}
+	if cfg.SharedDB() {
+		return updateSharedDB(cfg)
+	}
+	if err := ensureImage(cfg); err != nil {
+		return err
 	}
 	if _, err := podmanOutput(cfg, "volume", "create", "--ignore", cfg.DBVolume); err != nil {
 		return err
 	}
 	// Results cached with the previous DB are invalidated by digest on the next start.
-	return podman(cfg, append(append([]string{"run", "--rm", "--pull=never", "--security-opt", "label=disable"}, ownContainer...),
-		"-e", "GRYPE_DB_CACHE_DIR=/db", "-v", cfg.DBVolume+":/db", cfg.ScannerImage, "db", "update")...)
+	return grypeDB(cfg, cfg.DBVolume+":/db", "update")
+}
+
+func ensureImage(cfg config.Config) error {
+	if _, err := podmanOutput(cfg, "image", "exists", cfg.ScannerImage); err == nil {
+		return nil
+	}
+	return podman(cfg, "pull", cfg.ScannerImage)
+}
+
+// grypeDBCommand prepares "grype db ARGS" with the DB mount given.
+func grypeDBCommand(cfg config.Config, mount string, args ...string) *exec.Cmd {
+	a := append([]string{"run", "--rm", "--pull=never", "--security-opt", "label=disable"}, ownContainer...)
+	a = append(a, "-e", "GRYPE_DB_CACHE_DIR=/db", "-v", mount, cfg.ScannerImage, "db")
+	return exec.Command(cfg.Podman, append(a, args...)...)
+}
+
+func grypeDB(cfg config.Config, mount string, args ...string) error {
+	cmd := grypeDBCommand(cfg, mount, args...)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
 func runDB(args []string) error {
@@ -305,17 +320,21 @@ func runDB(args []string) error {
 	case "update":
 		return dbUpdate(cfg)
 	case "status":
-		mp, err := podmanOutput(cfg, "volume", "inspect", "--format", "{{.Mountpoint}}", cfg.DBVolume)
+		var mount, digest string
+		if cfg.SharedDB() {
+			mount, digest, err = scanner.SharedDB(cfg.DBVolume)
+		} else {
+			mount = cfg.DBVolume
+			var mp string
+			if mp, err = podmanOutput(cfg, "volume", "inspect", "--format", "{{.Mountpoint}}", cfg.DBVolume); err == nil {
+				digest, err = scanner.DBDigest(mp)
+			}
+		}
 		if err != nil {
 			return err
 		}
-		d, err := scanner.DBDigest(mp)
-		if err != nil {
-			return err
-		}
-		fmt.Printf("volume %s\ndigest %s\n", cfg.DBVolume, d)
-		return podman(cfg, append(append([]string{"run", "--rm", "--pull=never", "--network=none", "--security-opt", "label=disable"}, ownContainer...),
-			"-e", "GRYPE_DB_CACHE_DIR=/db", "-v", cfg.DBVolume+":/db:ro", cfg.ScannerImage, "db", "status")...)
+		fmt.Printf("DB     %s\ndigest %s\n", mount, digest)
+		return grypeDB(cfg, mount+":/db:ro", "status")
 	}
 	return fmt.Errorf("unknown db command %q", args[0])
 }

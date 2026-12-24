@@ -47,10 +47,11 @@ type Options struct {
 	RootPath string
 	Env      []string
 	Timeout  time.Duration
+	Notify   func(string) // tells the user about slow steps; may be nil
 }
 
 // Args returns the podman arguments for a scan. The scanner container:
-//   - never pulls (the image is pre-loaded at install time),
+//   - never pulls (Scan does when the image is missing),
 //   - has no network (the DB is read from the volume; no update checks),
 //   - mounts the DB read-only so concurrent scans can't race on it,
 //   - disables SELinux separation instead of relabeling (":Z" would relabel the
@@ -81,7 +82,39 @@ const stopGrace = 10 * time.Second
 // Scan runs grype and parses its report. Podman itself enforces the timeout: killing the
 // podman client would leave the container running, holding the scanned rootfs. The context
 // is a fallback for a podman that hangs.
+//
+// A missing scanner image is pulled first: on the first scan of a user, or after an upgrade
+// changed the image. Checking only after a failure keeps the usual scan fast.
 func Scan(ctx context.Context, o Options) (*Result, error) {
+	res, err := scanOnce(ctx, o)
+	if err == nil || !imageMissing(ctx, o) {
+		return res, err
+	}
+	if o.Notify != nil {
+		o.Notify("pulling the scanner image " + o.Image)
+	}
+	pullCtx, cancel := context.WithTimeout(ctx, pullTimeout)
+	defer cancel()
+	pull := exec.CommandContext(pullCtx, o.Podman, "pull", "-q", o.Image)
+	pull.Env = o.Env
+	if out, err := pull.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("pull the scanner image: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return scanOnce(ctx, o)
+}
+
+const pullTimeout = 3 * time.Minute
+
+func imageMissing(ctx context.Context, o Options) bool {
+	ctx, cancel := context.WithTimeout(ctx, stopGrace)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, o.Podman, "image", "exists", o.Image)
+	cmd.Env = o.Env
+	var exit *exec.ExitError
+	return errors.As(cmd.Run(), &exit) && exit.ExitCode() == 1
+}
+
+func scanOnce(ctx context.Context, o Options) (*Result, error) {
 	limit := time.Duration(timeoutSeconds(o.Timeout)) * time.Second
 	ctx, cancel := context.WithTimeout(ctx, limit+stopGrace)
 	defer cancel()
@@ -210,7 +243,30 @@ func (p Policy) Blocks(f Finding) bool {
 }
 
 // ErrNoDB means the DB volume has not been populated yet.
-var ErrNoDB = errors.New("grype vulnerability DB not found in volume; run: podman-security-hook db update")
+var ErrNoDB = errors.New("the vulnerability DB is not loaded; run: podman-security-hook db update")
+
+// ErrDBLoading means a shared DB is being downloaded for the first time.
+var ErrDBLoading = errors.New("the vulnerability DB is still being downloaded for the first time; try again in a few minutes")
+
+// StagingPattern names the directories, beside a shared DB, that new versions load in.
+const StagingPattern = "db-*"
+
+// SharedDB resolves the shared DB at link to its current version, and returns its digest.
+// Mounting the resolved directory keeps a scan on that version during an update.
+func SharedDB(link string) (dir, digest string, err error) {
+	dir, err = filepath.EvalSymlinks(link)
+	if errors.Is(err, fs.ErrNotExist) {
+		if m, _ := filepath.Glob(filepath.Join(filepath.Dir(link), StagingPattern)); len(m) > 0 {
+			return "", "", ErrDBLoading
+		}
+		return "", "", ErrNoDB
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("shared vulnerability DB: %w", err)
+	}
+	digest, err = DBDigest(dir)
+	return dir, digest, err
+}
 
 // DBDigest returns the identity of the vulnerability DB stored in a local volume's data
 // directory (grype writes <schema>/import.json next to vulnerability.db). Reading a file is

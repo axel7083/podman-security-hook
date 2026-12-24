@@ -52,6 +52,7 @@ type invocation struct {
 	loc     storage.Location
 	inStore bool // root.path is inside containers/storage
 	ctr     storage.Container
+	db      string // what to mount as the DB: a volume or a directory
 }
 
 // Run handles one hook invocation. A nil error means the spec was written to stdout.
@@ -158,7 +159,13 @@ func (i *invocation) stateDir() string {
 // result returns findings for the container, from the cache when possible.
 func (i *invocation) result(rootPath string) (*scanner.Result, error) {
 	key := cache.Key{ScannerImage: i.Config.ScannerImage, TTL: time.Duration(i.Config.CacheTTL)}
-	if i.inStore {
+	i.db = i.Config.DBVolume
+	if i.Config.SharedDB() {
+		var err error
+		if i.db, key.DBDigest, err = i.sharedDB(); err != nil {
+			return nil, err
+		}
+	} else if i.inStore {
 		d, err := scanner.DBDigest(storage.VolumeDataDir(i.loc.GraphRoot, i.Config.DBVolume))
 		switch {
 		case errors.Is(err, scanner.ErrNoDB):
@@ -213,12 +220,33 @@ func (i *invocation) result(rootPath string) (*scanner.Result, error) {
 	return res, nil
 }
 
+// sharedDB resolves the shared DB, waiting while it is downloaded for the first time.
+func (i *invocation) sharedDB() (dir, digest string, err error) {
+	deadline := i.Now().Add(time.Duration(i.Config.DBWait))
+	for told := false; ; told = true {
+		dir, digest, err = scanner.SharedDB(i.Config.DBVolume)
+		if !errors.Is(err, scanner.ErrDBLoading) || i.Now().After(deadline) {
+			return dir, digest, err
+		}
+		if !told {
+			i.progress(fmt.Sprintf("waiting for the first download of the vulnerability DB (up to %s)", time.Duration(i.Config.DBWait)))
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// progress tells the user why a start takes long.
+func (i *invocation) progress(msg string) {
+	i.notify([]byte("podman-security-hook: " + msg + "\n"))
+}
+
 func (i *invocation) scan(rootPath string) (*scanner.Result, error) {
 	i.debugf("scanning %s", rootPath)
 	return i.Scan(context.Background(), scanner.Options{
 		Podman:   i.Config.Podman,
 		Image:    i.Config.ScannerImage,
-		DBVolume: i.Config.DBVolume,
+		DBVolume: i.db,
+		Notify:   i.progress,
 		RootPath: rootPath,
 		Timeout:  time.Duration(i.Config.Timeout),
 		Env:      podmanenv.Build(i.Ident(), i.BaseEnv, i.loc.GraphRoot),

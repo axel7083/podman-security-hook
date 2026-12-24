@@ -104,3 +104,25 @@ func TestDBDigest(t *testing.T) {
 		t.Errorf("got %q, %v; want highest schema (numeric) digest", d, err)
 	}
 }
+
+func TestSharedDB(t *testing.T) {
+	base := t.TempDir()
+	link := filepath.Join(base, "db")
+	if _, _, err := SharedDB(link); err != ErrNoDB {
+		t.Errorf("nothing there: %v", err)
+	}
+	dir := filepath.Join(base, "db-123")
+	os.MkdirAll(filepath.Join(dir, "6"), 0o755)
+	if _, _, err := SharedDB(link); err != ErrDBLoading {
+		t.Errorf("first download: %v", err)
+	}
+	os.WriteFile(filepath.Join(dir, "6", "import.json"), []byte(`{"digest":"d"}`), 0o644)
+	if err := os.Symlink("db-123", link); err != nil {
+		t.Fatal(err)
+	}
+	got, digest, err := SharedDB(link)
+	want, _ := filepath.EvalSymlinks(dir)
+	if err != nil || got != want || digest != "d" {
+		t.Errorf("got %q %q %v", got, digest, err)
+	}
+}

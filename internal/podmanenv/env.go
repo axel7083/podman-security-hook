@@ -81,6 +81,10 @@ func Build(id Identity, base []string, graphRoot string) []string {
 	if env["PATH"] == "" {
 		env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	}
+	// The user namespace of rootful podman in a container looks rootless; its storage doesn't.
+	if graphRoot == "/var/lib/containers/storage" {
+		id = Identity{}
+	}
 	if id.Rootless {
 		env["_CONTAINERS_USERNS_CONFIGURED"] = "done"
 		env["_CONTAINERS_ROOTLESS_UID"] = strconv.Itoa(id.UID)

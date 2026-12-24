@@ -16,7 +16,6 @@ import (
 // Paths says where each file goes.
 type Paths struct {
 	Rootful  bool
-	Packaged bool   // Binary belongs to a system package: never copy or delete it
 	Binary   string // the hook executable
 	Config   string // settings file
 	HooksDir string // directory holding the hook JSON
@@ -54,13 +53,6 @@ func DefaultPaths(rootless bool, home string) Paths {
 	}
 }
 
-// ForPackage returns p for a binary owned by a system package, so that package upgrades
-// update what the hook runs.
-func (p Paths) ForPackage(binary string) Paths {
-	p.Packaged, p.Binary = true, binary
-	return p
-}
-
 // HookJSON is the OCI hook definition (podman hooks schema 1.0.0).
 func HookJSON(p Paths) ([]byte, error) {
 	args := []string{"podman-security-hook", "hook", "--config", p.Config}
@@ -90,12 +82,10 @@ func DropInContent(hooksDir string) string {
 // Run installs the files. self is the running executable, copied to p.Binary; cfg is the
 // loaded settings. An existing settings file is kept.
 func Run(p Paths, cfg config.Config, self string, out io.Writer) error {
-	if !p.Packaged {
-		if err := copyExecutable(self, p.Binary); err != nil {
-			return fmt.Errorf("install binary: %w", err)
-		}
-		fmt.Fprintf(out, "installed %s\n", p.Binary)
+	if err := copyExecutable(self, p.Binary); err != nil {
+		return fmt.Errorf("install binary: %w", err)
 	}
+	fmt.Fprintf(out, "installed %s\n", p.Binary)
 
 	if _, err := os.Stat(p.Config); errors.Is(err, fs.ErrNotExist) {
 		b, _ := json.MarshalIndent(cfg, "", "  ")
@@ -133,11 +123,7 @@ func Run(p Paths, cfg config.Config, self string, out io.Writer) error {
 
 // Uninstall removes what Run wrote, except the settings file.
 func Uninstall(p Paths, out io.Writer) error {
-	files := []string{filepath.Join(p.HooksDir, HookFileName), p.DropIn, p.Timer, p.Quadlet}
-	if !p.Packaged {
-		files = append(files, p.Binary)
-	}
-	for _, f := range files {
+	for _, f := range []string{filepath.Join(p.HooksDir, HookFileName), p.DropIn, p.Timer, p.Quadlet, p.Binary} {
 		if err := os.Remove(f); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {

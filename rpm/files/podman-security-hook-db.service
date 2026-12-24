@@ -1,0 +1,13 @@
+[Unit]
+Description=Update the podman-security-hook vulnerability DB
+Documentation=https://github.com/axel7083/podman-security-hook
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman-security-hook db update
+TimeoutStartSec=30min
+# For example no network yet after boot.
+Restart=on-failure
+RestartSec=10min
