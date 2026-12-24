@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shellcheck scripts/*.sh
+      - run: shellcheck scripts/*.sh .copr/*.sh
       - shell: pwsh
         run: |
           $errors = $null

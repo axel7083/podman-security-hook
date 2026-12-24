@@ -1,0 +1,27 @@
+# Packit has COPR build the RPM of every published release. This repository holds no COPR token.
+specfile_path: rpm/podman-security-hook.spec
+upstream_package_name: podman-security-hook
+downstream_package_name: podman-security-hook
+upstream_tag_template: v{version}
+
+srpm_build_deps: [git-core]
+actions:
+  get-current-version:
+    - bash .copr/srpm.sh --version
+  create-archive:
+    - bash .copr/srpm.sh --packit
+# srpm.sh fills in the version; the release stays 1.
+update_release: false
+
+jobs:
+  - job: copr_build
+    trigger: release
+    owner: axel7083
+    project: podman-security-hook
+    targets:
+      - fedora-44-x86_64
+      - fedora-44-aarch64
+      - fedora-45-x86_64
+      - fedora-45-aarch64
+      - fedora-rawhide-x86_64
+      - fedora-rawhide-aarch64

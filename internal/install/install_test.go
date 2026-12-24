@@ -90,3 +90,29 @@ func TestQuadletFollowsSettings(t *testing.T) {
 		}
 	}
 }
+
+// Package upgrades must update the binary the hook runs, and only the package may delete it.
+func TestPackagedBinaryIsUsedInPlace(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "podman-security-hook")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	p := DefaultPaths(true, home).ForPackage(bin)
+	var out strings.Builder
+	if err := Run(p, config.Default(), bin, &out); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(p.HooksDir, HookFileName)); !strings.Contains(string(b), `"path": "`+bin+`"`) {
+		t.Errorf("hook JSON = %s", b)
+	}
+	if _, err := os.Stat(DefaultPaths(true, home).Binary); !os.IsNotExist(err) {
+		t.Error("the packaged binary was copied")
+	}
+	if err := Uninstall(p, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Errorf("uninstall deleted the packaged binary: %v", err)
+	}
+}
