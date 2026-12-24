@@ -62,13 +62,14 @@ func (s *Spec) UserSkip() bool { return s.annotationTrue(AnnotationSkip) }
 // ClaimsScanner reports whether the container carries the scanner annotation.
 func (s *Spec) ClaimsScanner() bool { return s.annotationTrue(AnnotationScanner) }
 
-// LooksLikeScanner reports whether the container is shaped like the hook's own grype
-// container: the scanner annotation and a process running "grype dir:/scan".
+// LooksLikeScanner reports whether the container is shaped like one of the hook's own grype
+// containers: the scanner annotation, and "grype dir:/scan" (a scan) or "grype db" (DB
+// maintenance).
 // Callers should also check the image when they can resolve it.
 func (s *Spec) LooksLikeScanner() bool {
 	if !s.ClaimsScanner() {
 		return false
 	}
 	a := s.Args()
-	return len(a) >= 2 && path.Base(a[0]) == "grype" && a[1] == "dir:/scan"
+	return len(a) >= 2 && path.Base(a[0]) == "grype" && (a[1] == "dir:/scan" || a[1] == "db")
 }

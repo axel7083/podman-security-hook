@@ -128,6 +128,7 @@ All fields are optional.
   "timeout": "2m",
   "onScanError": "block",
   "cacheTTL": "168h",
+  "allowSkip": true,
   "notifyTTY": true,
   "podman": "podman"
 }
@@ -144,8 +145,10 @@ All fields are optional.
 - `cacheTTL`: only used when the DB version can't be read (non-local volume driver).
 - `stateDir`: overrides the cache/reports location.
 
-Opt a single container out with `--annotation io.podman-security-hook.skip=true`. It's a convenience, not
-a security boundary: anyone who can run podman can set it.
+Opt a single container out with `--annotation io.podman-security-hook.skip=true`. The block message mentions it.
+An admin can turn it off for every user, for example so that coding agents don't use it, with
+`{"allowSkip": false}` in `/etc/podman-security-hook/config.json`: the annotation is then ignored and no longer
+mentioned. This is still not a security boundary: a user can run rootless podman with another `--hooks-dir`.
 
 ## How it works
 
@@ -162,7 +165,7 @@ podman run ──► precreate hook (spec on stdin)
                  ▼                                            │
              apply policy (threshold, onlyFixed, ignore) ◄────┘
                  │ pass  ─► echo spec unchanged, exit 0
-                 │ block ─► message on stderr + the podman command's terminal, reports/<time>-<id>.json, exit 1
+                 │ block ─► message on stderr + the podman command's output, reports/<time>-<id>.json, exit 1
 ```
 
 ### Cache
@@ -205,12 +208,12 @@ podman run --rm --pull=never --network=none --security-opt label=disable \
   `_CONTAINERS_USERNS_CONFIGURED`, `_CONTAINERS_ROOTLESS_UID/GID`, `HOME` and `XDG_RUNTIME_DIR` so the nested
   podman uses the user's storage.
 
-### Why the verdict goes to the terminal
+### How the verdict reaches the user
 
-Podman 6.2 doesn't show a hook's stderr: the user only sees `exit status 1`. The hook therefore also writes the
-verdict to `/dev/tty` (the terminal of the `podman` command, when there is one, `notifyTTY`), and always writes
-a JSON report under `reports/`, which `podman-security-hook last` and tools such as a Podman Desktop extension
-can read.
+Podman 6.2 doesn't show a hook's stderr: the user only sees `exit status 1`. The hook therefore writes the verdict
+to the stderr of the `podman` process that called it, so it also reaches scripts and coding agents that have no
+terminal (`notifyTTY`, which falls back to `/dev/tty`). It also writes a JSON report under `reports/`, which
+`podman-security-hook last` and other tools can read.
 
 ## Limitations
 

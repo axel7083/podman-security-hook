@@ -17,8 +17,8 @@ const (
 )
 
 // QuadletContent runs "grype db update" on the DB volume. It has no [Install] section: the
-// timer starts it. The skip annotation keeps the hook away from it, because it must run
-// even when the DB is missing or too old.
+// timer starts it. The scanner annotation keeps the hook away from it, because it must
+// run even when the DB is missing or too old. Hooks up to v0.1.0 need the skip one.
 func QuadletContent(cfg config.Config) string {
 	// systemd expands % specifiers in unit files.
 	esc := func(s string) string { return strings.ReplaceAll(s, "%", "%%") }
@@ -33,7 +33,7 @@ Pull=missing
 Exec=db update
 Volume=%s:/db
 Environment=GRYPE_DB_CACHE_DIR=/db
-Annotation=%s=true
+Annotation=%s=true %s=true
 SecurityLabelDisable=true
 
 [Service]
@@ -42,7 +42,7 @@ TimeoutStartSec=15min
 # For example no network yet after boot.
 Restart=on-failure
 RestartSec=10min
-`, esc(cfg.ScannerImage), esc(cfg.DBVolume), spec.AnnotationSkip)
+`, esc(cfg.ScannerImage), esc(cfg.DBVolume), spec.AnnotationScanner, spec.AnnotationSkip)
 }
 
 // TimerContent starts the update at boot and every 12 hours. OnCalendar rather than a

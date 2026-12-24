@@ -3,7 +3,7 @@
 // Contract with podman: the OCI spec arrives on stdin, and on success stdout must be a valid
 // spec (it replaces the original), so the hook writes the input bytes back unchanged. A
 // non-zero exit makes podman refuse to create the container. Podman 6.2 doesn't show the
-// hook's stderr, so verdicts also go to the podman command's terminal and to a report file.
+// hook's stderr, so verdicts also go to the podman command's output and to a report file.
 package hook
 
 import (
@@ -38,8 +38,8 @@ type Hook struct {
 	Now       func() time.Time
 	Ident     func() podmanenv.Identity
 	Scan      func(context.Context, scanner.Options) (*scanner.Result, error)
-	// OpenTTY opens the terminal of the podman command, if any. Nil: never.
-	OpenTTY func() (io.WriteCloser, error)
+	// CallerOutput opens the output of the podman command. Nil: never.
+	CallerOutput func() (io.WriteCloser, error)
 }
 
 // ErrBlocked is returned when the policy blocks the container.
@@ -75,7 +75,7 @@ func (i *invocation) run() error {
 	if err != nil {
 		return i.failed(fmt.Errorf("parse spec: %w", err), true)
 	}
-	if sp.UserSkip() {
+	if sp.UserSkip() && i.Config.AllowSkip {
 		i.debugf("skipped: %s=true", spec.AnnotationSkip)
 		return i.pass()
 	}
@@ -121,14 +121,14 @@ func (i *invocation) run() error {
 }
 
 // isScannerImage confirms the image when it can be resolved. When it can't, the shape
-// check alone decides: scanning our own scanner would recurse forever.
+// check alone decides, unless skipping is not allowed: the shape can be forged.
 func (i *invocation) isScannerImage() bool {
 	if !i.inStore || i.ctr.ImageID == "" {
-		return true
+		return i.Config.AllowSkip
 	}
 	img, err := storage.LookupImage(i.loc, i.ctr.ImageID)
 	if err != nil {
-		return true
+		return i.Config.AllowSkip
 	}
 	return img.Matches(i.Config.ScannerImage)
 }
@@ -240,7 +240,8 @@ func (i *invocation) failed(err error, canPass bool) error {
 func (i *invocation) block(err error) error {
 	var msg bytes.Buffer
 	fmt.Fprintf(&msg, "podman-security-hook: %v\n", err)
-	fmt.Fprintf(&msg, "podman-security-hook: container blocked; bypass with --annotation %s=true\n", spec.AnnotationSkip)
+	fmt.Fprintf(&msg, "podman-security-hook: container blocked\n")
+	i.skipHint(&msg)
 	i.notify(msg.Bytes())
 	i.saveReport(Report{Error: err.Error()})
 	return err
@@ -267,20 +268,26 @@ func (i *invocation) blocked(blocking []scanner.Finding) {
 		fmt.Fprintf(&msg, "  %-20s %4.1f %-9s %s %s%s\n", f.ID, f.Score, f.Severity, f.Package, f.Version, fix)
 	}
 	fmt.Fprintf(&msg, "Details: podman-security-hook last\n")
-	fmt.Fprintf(&msg, "Bypass (not a security boundary): podman run --annotation %s=true ...\n", spec.AnnotationSkip)
+	i.skipHint(&msg)
 	i.notify(msg.Bytes())
 	i.saveReport(Report{Blocking: blocking})
 }
 
+func (i *invocation) skipHint(w io.Writer) {
+	if i.Config.AllowSkip {
+		fmt.Fprintf(w, "Bypass (not a security boundary): podman run --annotation %s=true ...\n", spec.AnnotationSkip)
+	}
+}
+
 // notify writes to stderr (visible with podman --log-level=debug, or when run by hand) and
-// to the podman command's terminal, when there is one.
+// to the podman command's output.
 func (i *invocation) notify(msg []byte) {
 	_, _ = i.Stderr.Write(msg)
-	if !i.Config.NotifyTTY || i.OpenTTY == nil {
+	if !i.Config.NotifyTTY || i.CallerOutput == nil {
 		return
 	}
-	if t, err := i.OpenTTY(); err == nil {
-		_, _ = t.Write(bytes.ReplaceAll(msg, []byte("\n"), []byte("\r\n")))
+	if t, err := i.CallerOutput(); err == nil {
+		_, _ = t.Write(msg)
 		_ = t.Close()
 	}
 }

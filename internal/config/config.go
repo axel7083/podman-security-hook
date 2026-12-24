@@ -58,8 +58,11 @@ type Config struct {
 	// StateDir holds cache/ (scan results per image) and reports/ (blocked containers).
 	// Empty: <graphroot>/../podman-security-hook, next to the container storage.
 	StateDir string `json:"stateDir,omitempty"`
-	// NotifyTTY also writes the verdict to the terminal of the podman command, because
-	// podman does not show a hook's stderr.
+	// AllowSkip honours the skip annotation and mentions it when a container is blocked.
+	// False in the system settings file applies to every user.
+	AllowSkip bool `json:"allowSkip"`
+	// NotifyTTY also writes the verdict to the output of the podman command, because podman
+	// does not show a hook's stderr.
 	NotifyTTY bool `json:"notifyTTY"`
 	// CacheTTL expires cache entries when the DB version can't be read (non-local volume driver).
 	CacheTTL Duration `json:"cacheTTL"`
@@ -77,6 +80,7 @@ func Default() Config {
 		OnScanError:  OnErrorBlock,
 		CacheTTL:     Duration(7 * 24 * time.Hour),
 		Podman:       "podman",
+		AllowSkip:    true,
 		NotifyTTY:    true,
 	}
 }
@@ -100,6 +104,27 @@ func Load(path string) (Config, error) {
 		return c, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return c, c.Validate()
+}
+
+// LoadWithPolicy loads path, then applies the admin's restrictions from the system settings
+// file. On error it returns the defaults, still with those restrictions, so that breaking
+// a settings file doesn't lift them.
+func LoadWithPolicy(path, system string) (Config, error) {
+	c, err := Load(path)
+	if err != nil {
+		c = Default()
+	}
+	if path == system {
+		if err != nil {
+			c.AllowSkip = false // unknown policy
+		}
+		return c, err
+	}
+	s, sysErr := Load(system)
+	if sysErr != nil || !s.AllowSkip {
+		c.AllowSkip = false
+	}
+	return c, errors.Join(err, sysErr)
 }
 
 // Validate checks the values that can't be fixed by a default.
