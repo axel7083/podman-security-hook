@@ -34,6 +34,9 @@ import (
 var (
 	version = "dev"
 	commit  = "none"
+	// packaged is "true" when a system package owns the binary: install then uses it in
+	// place instead of copying it.
+	packaged = ""
 )
 
 const usage = `podman-security-hook: block podman containers with vulnerable images.
@@ -135,14 +138,19 @@ func runHook(args []string) error {
 }
 
 func installPaths() (install.Paths, error) {
-	if os.Geteuid() == 0 {
-		return install.DefaultPaths(false, ""), nil
+	rootless, home := os.Geteuid() != 0, ""
+	if rootless {
+		var err error
+		if home, err = os.UserHomeDir(); err != nil {
+			return install.Paths{}, err
+		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return install.Paths{}, err
+	p := install.DefaultPaths(rootless, home)
+	if packaged != "true" {
+		return p, nil
 	}
-	return install.DefaultPaths(true, home), nil
+	self, err := os.Executable()
+	return p.ForPackage(self), err
 }
 
 func runInstall(args []string) error {
@@ -183,6 +191,13 @@ func runInstall(args []string) error {
 	}
 	if err := install.Run(p, cfg, self, os.Stdout); err != nil {
 		return err
+	}
+	if p.Packaged {
+		// Left by an earlier install without the package; nothing runs it any more.
+		home, _ := os.UserHomeDir()
+		if old := install.DefaultPaths(!p.Rootful, home).Binary; os.Remove(old) == nil {
+			fmt.Println("removed the old copy", old)
+		}
 	}
 	if err := enableTimer(); err != nil {
 		// The hook itself works without systemd.

@@ -23,6 +23,19 @@ Error: setting up OCI Hooks: executing [podman-security-hook hook --config ...]:
 Hooks run where podman runs containers: on a Linux host directly, or **inside the podman machine's Linux VM** on
 macOS and Windows. So the binary is Linux-only (`linux/amd64`, `linux/arm64`); hosts get installer scripts.
 
+### Fedora (COPR)
+
+```sh
+sudo dnf copr enable axel7083/podman-security-hook
+sudo dnf install podman-security-hook
+podman-security-hook install       # enable it for your user; with sudo: for rootful podman
+```
+
+`dnf upgrade` then keeps the hook up to date. The package builds every commit on `main`. Installing it enables
+nothing by itself: each user runs `podman-security-hook install`. Run `podman-security-hook uninstall` before
+`dnf remove`; if you forget, podman ignores the leftover hook and
+containers start without being scanned.
+
 ### macOS, Windows (podman machine)
 
 The scripts are attached to each release. They find the VM's architecture, download the matching binary
@@ -65,7 +78,7 @@ also reads `/etc/containers/containers.conf.d` and would load the hook for every
 
 | | rootless | rootful |
 |---|---|---|
-| binary | `~/.local/libexec/podman-security-hook` | `/usr/local/libexec/podman-security-hook` |
+| binary (RPM: `/usr/bin/podman-security-hook`) | `~/.local/libexec/podman-security-hook` | `/usr/local/libexec/podman-security-hook` |
 | settings | `~/.config/podman-security-hook/config.json` | `/etc/podman-security-hook/config.json` |
 | hook JSON | `~/.config/containers/oci/hooks.d/` | `/etc/containers/oci/hooks.d/` |
 | `hooks_dir` drop-in | `~/.config/containers/containers.conf.d/50-podman-security-hook.conf` | `/etc/containers/containers.rootful.conf.d/50-podman-security-hook.conf` |
