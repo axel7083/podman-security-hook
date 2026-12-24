@@ -8,12 +8,19 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"time"
 )
 
 // DefaultScannerImage is the grype image the hook runs. Pin a digest in production
 // (for example ghcr.io/anchore/grype:v0.121.2@sha256:...).
 const DefaultScannerImage = "ghcr.io/anchore/grype:v0.121.2"
+
+// DefaultDB is the default DBVolume. The RPM sets a directory shared by every user
+// (-ldflags "-X ...").
+var DefaultDB = volumeDB
+
+const volumeDB = "podman-security-hook-db"
 
 // Policy values for OnScanError.
 const (
@@ -47,10 +54,14 @@ type Config struct {
 	OnlyFixed bool `json:"onlyFixed"`
 	// Ignore lists vulnerability IDs (CVE-..., GHSA-...) that never block.
 	Ignore []string `json:"ignore,omitempty"`
-	// ScannerImage is the grype image; it must already be present locally (the hook never pulls).
+	// ScannerImage is the grype image, pulled when missing.
 	ScannerImage string `json:"scannerImage"`
-	// DBVolume is the podman volume holding the grype vulnerability DB.
+	// DBVolume holds the grype vulnerability DB: a podman volume, or the absolute path of a
+	// directory shared by every user.
 	DBVolume string `json:"dbVolume"`
+	// DBWait is how long to wait for the first download of a shared DB. Less than two
+	// minutes, after which many coding agents give up on a command.
+	DBWait Duration `json:"dbWait"`
 	// Timeout bounds a single scan.
 	Timeout Duration `json:"timeout"`
 	// OnScanError is "block" or "allow": what to do when the scan fails or times out.
@@ -75,7 +86,8 @@ func Default() Config {
 	return Config{
 		Threshold:    7.0,
 		ScannerImage: DefaultScannerImage,
-		DBVolume:     "podman-security-hook-db",
+		DBVolume:     DefaultDB,
+		DBWait:       Duration(90 * time.Second),
 		Timeout:      Duration(2 * time.Minute),
 		OnScanError:  OnErrorBlock,
 		CacheTTL:     Duration(7 * 24 * time.Hour),
@@ -103,6 +115,11 @@ func Load(path string) (Config, error) {
 	if err := dec.Decode(&c); err != nil {
 		return c, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if c.DBVolume == volumeDB {
+		// install writes every default to the settings file. With the RPM, that must not keep
+		// using a volume that nothing updates and other users don't have.
+		c.DBVolume = DefaultDB
+	}
 	return c, c.Validate()
 }
 
@@ -127,6 +144,9 @@ func LoadWithPolicy(path, system string) (Config, error) {
 	return c, errors.Join(err, sysErr)
 }
 
+// SharedDB reports whether the DB is a directory rather than a podman volume.
+func (c Config) SharedDB() bool { return filepath.IsAbs(c.DBVolume) }
+
 // Validate checks the values that can't be fixed by a default.
 func (c Config) Validate() error {
 	if c.OnScanError != OnErrorBlock && c.OnScanError != OnErrorAllow {
@@ -137,6 +157,9 @@ func (c Config) Validate() error {
 	}
 	if c.ScannerImage == "" || c.DBVolume == "" || c.Podman == "" {
 		return errors.New("scannerImage, dbVolume and podman must not be empty")
+	}
+	if c.DBWait < 0 {
+		return errors.New("dbWait must not be negative")
 	}
 	if c.Timeout <= 0 {
 		return errors.New("timeout must be positive")

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -253,5 +254,39 @@ func TestRootfsContainerScansWithoutCache(t *testing.T) {
 	_ = f.hook().Run(bytes.NewReader(in))
 	if f.scans != 2 {
 		t.Errorf("scans = %d, want 2", f.scans)
+	}
+}
+
+func TestWaitsForFirstSharedDB(t *testing.T) {
+	f := newFixture(t)
+	base := t.TempDir()
+	f.cfg.DBVolume = filepath.Join(base, "db")
+	staging := filepath.Join(base, "db-1")
+	os.MkdirAll(filepath.Join(staging, "6"), 0o755)
+	lock, err := os.Open(staging) // as the updater does
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+	in := f.spec(``, `"sh"`)
+
+	f.cfg.DBWait = 0
+	if err := f.hook().Run(bytes.NewReader(in)); !errors.Is(err, scanner.ErrDBLoading) || f.scans != 0 {
+		t.Errorf("no wait: err = %v, scans = %d", err, f.scans)
+	}
+
+	f.cfg.DBWait = config.Duration(10 * time.Second)
+	h := f.hook()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		os.WriteFile(filepath.Join(staging, "6", "import.json"), []byte(`{"digest":"d"}`), 0o644)
+		os.Symlink("db-1", f.cfg.DBVolume)
+	}()
+	if err := h.Run(bytes.NewReader(in)); !errors.Is(err, ErrBlocked) || f.scans != 1 {
+		t.Errorf("wait: err = %v, scans = %d", err, f.scans)
+	}
+	if !strings.Contains(f.tty.String(), "waiting for the first download") {
+		t.Errorf("the wait is not explained: %q", f.tty.String())
 	}
 }

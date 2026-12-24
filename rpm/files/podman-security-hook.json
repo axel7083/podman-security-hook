@@ -1,0 +1,10 @@
+{
+  "version": "1.0.0",
+  "hook": {
+    "path": "/usr/bin/podman-security-hook",
+    "args": ["podman-security-hook", "hook"],
+    "env": ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
+  },
+  "when": { "always": true },
+  "stages": ["precreate"]
+}
