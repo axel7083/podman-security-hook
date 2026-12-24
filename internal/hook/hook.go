@@ -26,15 +26,18 @@ import (
 
 // Hook holds the settings and the side effects, replaceable in tests.
 type Hook struct {
-	Config  config.Config
-	Verbose bool
-	Stdout  io.Writer
-	Stderr  io.Writer
-	BaseEnv []string
-	Getwd   func() (string, error)
-	Now     func() time.Time
-	Ident   func() podmanenv.Identity
-	Scan    func(context.Context, scanner.Options) (*scanner.Result, error)
+	Config config.Config
+	// ConfigErr blocks every container that isn't skipped: with unusable settings the hook
+	// can't know the user's intent. Config must then hold the defaults.
+	ConfigErr error
+	Verbose   bool
+	Stdout    io.Writer
+	Stderr    io.Writer
+	BaseEnv   []string
+	Getwd     func() (string, error)
+	Now       func() time.Time
+	Ident     func() podmanenv.Identity
+	Scan      func(context.Context, scanner.Options) (*scanner.Result, error)
 	// OpenTTY opens the terminal of the podman command, if any. Nil: never.
 	OpenTTY func() (io.WriteCloser, error)
 }
@@ -89,9 +92,18 @@ func (i *invocation) run() error {
 		i.debugf("%v; scanning without cache", err)
 	}
 
-	if sp.LooksLikeScanner() && i.isScannerImage() {
-		i.debugf("skipped: own scanner container")
-		return i.pass()
+	if sp.ClaimsScanner() {
+		if sp.LooksLikeScanner() && i.isScannerImage() {
+			i.debugf("skipped: own scanner container")
+			return i.pass()
+		}
+		// Never scan it: if it is our scanner, that would start another one, forever. Never
+		// let it pass either, whatever onScanError says: the annotation can be forged.
+		return i.block(fmt.Errorf("container has the %s annotation but is not the configured scanner; scannerImage (%s) must be a full reference to a grype image, as shown by \"podman images\"",
+			spec.AnnotationScanner, i.Config.ScannerImage))
+	}
+	if i.ConfigErr != nil {
+		return i.block(fmt.Errorf("settings: %w", i.ConfigErr))
 	}
 
 	res, err := i.result(sp.Root.Path)
@@ -202,28 +214,33 @@ func (i *invocation) result(rootPath string) (*scanner.Result, error) {
 }
 
 func (i *invocation) scan(rootPath string) (*scanner.Result, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(i.Config.Timeout))
-	defer cancel()
 	i.debugf("scanning %s", rootPath)
-	return i.Scan(ctx, scanner.Options{
+	return i.Scan(context.Background(), scanner.Options{
 		Podman:   i.Config.Podman,
 		Image:    i.Config.ScannerImage,
 		DBVolume: i.Config.DBVolume,
 		RootPath: rootPath,
+		Timeout:  time.Duration(i.Config.Timeout),
 		Env:      podmanenv.Build(i.Ident(), i.BaseEnv, i.loc.GraphRoot),
 	})
 }
 
 // failed applies the onScanError policy. canPass is false when there is no spec to echo.
 func (i *invocation) failed(err error, canPass bool) error {
-	var msg bytes.Buffer
 	if i.Config.OnScanError == config.OnErrorAllow && canPass {
+		var msg bytes.Buffer
 		fmt.Fprintf(&msg, "podman-security-hook: warning: %v (allowed by onScanError=allow)\n", err)
 		i.notify(msg.Bytes())
 		return i.pass()
 	}
+	return i.block(err)
+}
+
+// block refuses the container because of err.
+func (i *invocation) block(err error) error {
+	var msg bytes.Buffer
 	fmt.Fprintf(&msg, "podman-security-hook: %v\n", err)
-	fmt.Fprintf(&msg, "podman-security-hook: container blocked (onScanError=block); bypass with --annotation %s=true\n", spec.AnnotationSkip)
+	fmt.Fprintf(&msg, "podman-security-hook: container blocked; bypass with --annotation %s=true\n", spec.AnnotationSkip)
 	i.notify(msg.Bytes())
 	i.saveReport(Report{Error: err.Error()})
 	return err

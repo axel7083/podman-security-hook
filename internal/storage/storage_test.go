@@ -52,7 +52,7 @@ func writeStore(t *testing.T, file string) Location {
 	rec := `[{"id":"` + ctrID + `","image":"` + imgID + `","layer":"` + layer + `","metadata":"{\"image-name\":\"docker.io/library/alpine:latest\"}"}]`
 	os.WriteFile(filepath.Join(dir, file), []byte(rec), 0o644)
 	os.MkdirAll(filepath.Join(root, "overlay-images"), 0o755)
-	os.WriteFile(filepath.Join(root, "overlay-images", "images.json"), []byte(`[{"id":"`+imgID+`","names":["ghcr.io/anchore/grype:v1"],"digest":"sha256:aaa","digests":["sha256:aaa","sha256:bbb"]}]`), 0o644)
+	os.WriteFile(filepath.Join(root, "overlay-images", "images.json"), []byte(`[{"id":"`+imgID+`","names":["ghcr.io/anchore/grype:v1","localhost:5000/grype:latest"],"digest":"sha256:aaa","digests":["sha256:aaa","sha256:bbb"]}]`), 0o644)
 	return Location{GraphRoot: root, Driver: "overlay", Layer: layer}
 }
 
@@ -82,6 +82,7 @@ func TestImageMatches(t *testing.T) {
 	}
 	for ref, want := range map[string]bool{
 		"ghcr.io/anchore/grype:v1":            true,
+		"localhost:5000/grype":                true, // no tag means latest
 		"ghcr.io/anchore/grype:v2":            false,
 		"ghcr.io/anchore/grype:v1@sha256:bbb": true,
 		"ghcr.io/anchore/grype@sha256:aaa":    true,

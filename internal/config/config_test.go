@@ -18,7 +18,7 @@ func TestLoad(t *testing.T) {
 	if err != nil || c.Threshold != 9 || time.Duration(c.Timeout) != 30*time.Second || !c.OnlyFixed || c.DBVolume == "" {
 		t.Errorf("got %+v %v", c, err)
 	}
-	for _, bad := range []string{`{"onScanError":"maybe"}`, `{"threshold":11}`, `{"timeout":"soon"}`, `{"timeout":5}`} {
+	for _, bad := range []string{`{"onScanError":"maybe"}`, `{"threshold":11}`, `{"timeout":"soon"}`, `{"timeout":5}`, `{"only_fixed":true}`} {
 		os.WriteFile(p, []byte(bad), 0o644)
 		if _, err := Load(p); err == nil {
 			t.Errorf("%s: expected an error", bad)

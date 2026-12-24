@@ -2,6 +2,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -93,7 +94,9 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return c, err
 	}
-	if err := json.Unmarshal(b, &c); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields() // a typo must not silently fall back to a default
+	if err := dec.Decode(&c); err != nil {
 		return c, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return c, c.Validate()

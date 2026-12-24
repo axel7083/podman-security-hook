@@ -7,6 +7,7 @@ package spec
 import (
 	"encoding/json"
 	"errors"
+	"path"
 	"strings"
 )
 
@@ -58,13 +59,16 @@ func (s *Spec) annotationTrue(key string) bool {
 // UserSkip reports whether the user opted out with the skip annotation.
 func (s *Spec) UserSkip() bool { return s.annotationTrue(AnnotationSkip) }
 
+// ClaimsScanner reports whether the container carries the scanner annotation.
+func (s *Spec) ClaimsScanner() bool { return s.annotationTrue(AnnotationScanner) }
+
 // LooksLikeScanner reports whether the container is shaped like the hook's own grype
-// container: the scanner annotation and a process starting with "/grype dir:/scan".
+// container: the scanner annotation and a process running "grype dir:/scan".
 // Callers should also check the image when they can resolve it.
 func (s *Spec) LooksLikeScanner() bool {
-	if !s.annotationTrue(AnnotationScanner) {
+	if !s.ClaimsScanner() {
 		return false
 	}
 	a := s.Args()
-	return len(a) >= 2 && a[0] == "/grype" && a[1] == "dir:/scan"
+	return len(a) >= 2 && path.Base(a[0]) == "grype" && a[1] == "dir:/scan"
 }

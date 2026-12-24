@@ -124,7 +124,9 @@ func Run(p Paths, cfg config.Config, self string, out io.Writer) error {
 // Uninstall removes what Run wrote, except the settings file.
 func Uninstall(p Paths, out io.Writer) error {
 	for _, f := range []string{filepath.Join(p.HooksDir, HookFileName), p.DropIn, p.Timer, p.Quadlet, p.Binary} {
-		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(f); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "removed %s\n", f)

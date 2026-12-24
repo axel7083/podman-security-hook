@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/axel7083/podman-security-hook/internal/spec"
 )
@@ -21,6 +23,7 @@ import (
 // Finding is one grype match, reduced to what the policy and the report need.
 type Finding struct {
 	ID          string   `json:"id"`
+	Related     []string `json:"related,omitempty"` // other IDs, for example the CVE of a GHSA
 	Severity    string   `json:"severity"`
 	Score       float64  `json:"score"` // highest CVSS base score of the vuln and its related records; 0 if none
 	Package     string   `json:"package"`
@@ -43,6 +46,7 @@ type Options struct {
 	DBVolume string
 	RootPath string
 	Env      []string
+	Timeout  time.Duration
 }
 
 // Args returns the podman arguments for a scan. The scanner container:
@@ -54,7 +58,7 @@ type Options struct {
 //   - carries the scanner annotation so the hook skips it.
 func Args(o Options) []string {
 	return []string{
-		"run", "--rm", "--pull=never", "--network=none",
+		"run", "--rm", "--timeout", strconv.Itoa(timeoutSeconds(o.Timeout)), "--pull=never", "--network=none",
 		"--security-opt", "label=disable",
 		"--annotation", spec.AnnotationScanner + "=true",
 		"-e", "GRYPE_DB_CACHE_DIR=/db",
@@ -66,15 +70,31 @@ func Args(o Options) []string {
 	}
 }
 
-// Scan runs grype and parses its report.
+// timeoutSeconds rounds up: podman takes whole seconds, and 0 means no timeout.
+func timeoutSeconds(d time.Duration) int {
+	return max(1, int((d+time.Second-1)/time.Second))
+}
+
+// stopGrace is how long podman gets to stop and remove the scanner after the timeout.
+const stopGrace = 10 * time.Second
+
+// Scan runs grype and parses its report. Podman itself enforces the timeout: killing the
+// podman client would leave the container running, holding the scanned rootfs. The context
+// is a fallback for a podman that hangs.
 func Scan(ctx context.Context, o Options) (*Result, error) {
+	limit := time.Duration(timeoutSeconds(o.Timeout)) * time.Second
+	ctx, cancel := context.WithTimeout(ctx, limit+stopGrace)
+	defer cancel()
+	start := time.Now()
 	cmd := exec.CommandContext(ctx, o.Podman, Args(o)...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = stopGrace
 	cmd.Env = o.Env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
-	if ctx.Err() != nil {
-		return nil, fmt.Errorf("scan timed out: %w", ctx.Err())
+	if err != nil && time.Since(start) >= limit {
+		return nil, fmt.Errorf("scan timed out after %s", limit)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scanner failed: %w: %s", err, strings.TrimSpace(stderr.String()))
@@ -100,6 +120,7 @@ type report struct {
 			} `json:"fix"`
 		} `json:"vulnerability"`
 		RelatedVulnerabilities []struct {
+			ID   string `json:"id"`
 			CVSS []cvss `json:"cvss"`
 		} `json:"relatedVulnerabilities"`
 		Artifact struct {
@@ -138,6 +159,9 @@ func Parse(b []byte) (*Result, error) {
 			f.Score = max(f.Score, c.Metrics.BaseScore)
 		}
 		for _, rv := range m.RelatedVulnerabilities {
+			if rv.ID != "" && rv.ID != f.ID {
+				f.Related = append(f.Related, rv.ID)
+			}
 			for _, c := range rv.CVSS {
 				f.Score = max(f.Score, c.Metrics.BaseScore)
 			}
@@ -157,21 +181,32 @@ type Policy struct {
 
 // Blocking returns the findings above the threshold, highest score first.
 func (p Policy) Blocking(findings []Finding) []Finding {
-	ignore := make(map[string]bool, len(p.Ignore))
-	for _, id := range p.Ignore {
-		ignore[strings.ToUpper(strings.TrimSpace(id))] = true
-	}
 	var out []Finding
 	for _, f := range findings {
-		if f.Score <= p.Threshold || ignore[strings.ToUpper(f.ID)] {
-			continue
+		if p.Blocks(f) {
+			out = append(out, f)
 		}
-		if p.OnlyFixed && f.FixState != "fixed" {
-			continue
-		}
-		out = append(out, f)
 	}
 	return out
+}
+
+// Blocks reports whether f alone blocks a container. Ignoring any of its IDs is enough.
+func (p Policy) Blocks(f Finding) bool {
+	if f.Score <= p.Threshold || (p.OnlyFixed && f.FixState != "fixed") {
+		return false
+	}
+	for _, ignored := range p.Ignore {
+		ignored = strings.TrimSpace(ignored)
+		if strings.EqualFold(ignored, f.ID) {
+			return false
+		}
+		for _, id := range f.Related {
+			if strings.EqualFold(ignored, id) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ErrNoDB means the DB volume has not been populated yet.

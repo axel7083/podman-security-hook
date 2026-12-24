@@ -194,6 +194,10 @@ func (i Image) Matches(ref string) bool {
 		}
 		return false
 	}
+	// Names in storage always have a tag.
+	if !strings.Contains(name[strings.LastIndex(name, "/")+1:], ":") {
+		name += ":latest"
+	}
 	for _, n := range i.Names {
 		if n == name {
 			return true

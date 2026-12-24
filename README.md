@@ -124,7 +124,9 @@ All fields are optional.
   this value.
 - `onlyFixed`: ignore matches that have no fixed version. Without it, most base images are blocked by CVEs
   nobody can fix yet.
-- `scannerImage`: pin a digest in production (`...:v0.121.2@sha256:...`). The hook never pulls.
+- `ignore`: vulnerability IDs that never block. Related IDs count too: ignoring a CVE also ignores its GHSA.
+- `scannerImage`: a full reference to a grype image, registry included. Pin a digest in production (`...:v0.121.2@sha256:...`). The hook never pulls.
+- Unknown or invalid settings block every container, so a typo can't weaken the policy unnoticed.
 - `onScanError`: `block` (default) or `allow` when the scan fails, times out, or the DB is missing.
 - `cacheTTL`: only used when the DB version can't be read (non-local volume driver).
 - `stateDir`: overrides the cache/reports location.
@@ -153,7 +155,7 @@ podman run ──► precreate hook (spec on stdin)
 ### Cache
 
 - **Key: the containers/storage image ID**, a digest of the image config. New image content means a new key.
-  The research notes assumed the hook can't know the image. It can: podman runs hooks with their working
+  Podman doesn't pass the image to hooks, but it runs hooks with their working
   directory in the container's storage directory, and `containers.json` (or `volatile-containers.json` for
   `--rm`) maps the container to its image. Reading these files takes no podman lock, so there's no deadlock.
 - **Invalidation:** an entry is valid for one scanner image and one DB digest. `db update` changes the digest, so

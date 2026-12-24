@@ -175,9 +175,11 @@ func TestScannerSkip(t *testing.T) {
 		t.Errorf("own scanner: err = %v, scans = %d", err, f.scans)
 	}
 
-	// Same shape but another image: scanned (the annotation alone is not trusted).
+	// Same shape but another image: blocked without a scan. A scan could recurse forever,
+	// and the annotation can be forged, so it is blocked even with onScanError=allow.
 	f = newFixture(t)
-	if err := f.hook().Run(bytes.NewReader(scannerSpec(f))); !errors.Is(err, ErrBlocked) || f.scans != 1 {
+	f.cfg.OnScanError = config.OnErrorAllow
+	if err := f.hook().Run(bytes.NewReader(scannerSpec(f))); err == nil || f.scans != 0 || f.stdout.Len() != 0 {
 		t.Errorf("impostor: err = %v, scans = %d", err, f.scans)
 	}
 }
@@ -199,6 +201,19 @@ func TestScanErrorPolicy(t *testing.T) {
 	_ = f.hook().Run(bytes.NewReader(in))
 	if f.scans != 3 {
 		t.Errorf("scans = %d, want 3", f.scans)
+	}
+}
+
+func TestConfigErrorIsVisible(t *testing.T) {
+	f := newFixture(t)
+	h := f.hook()
+	h.ConfigErr = errors.New("unknown field")
+	if err := h.Run(bytes.NewReader(f.spec(``, `"sh"`))); err == nil || f.scans != 0 {
+		t.Errorf("err = %v, scans = %d", err, f.scans)
+	}
+	r, _ := LastReport(ReportsDir(StateDir(f.cfg, f.root)))
+	if !strings.Contains(f.tty.String(), "unknown field") || r == nil || !strings.Contains(r.Error, "unknown field") {
+		t.Errorf("tty = %q, report = %+v", f.tty.String(), r)
 	}
 }
 

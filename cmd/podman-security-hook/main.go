@@ -125,10 +125,7 @@ func runHook(args []string) error {
 		h.Ident = func() podmanenv.Identity { return podmanenv.Identity{} }
 	}
 	if err != nil {
-		// Unusable settings: fail closed, the hook can't know the user's intent.
-		h.Config = config.Default()
-		fmt.Fprintf(os.Stderr, "podman-security-hook: settings: %v\n", err)
-		return errReported
+		h.Config, h.ConfigErr = config.Default(), err
 	}
 	err = h.Run(os.Stdin)
 	if err != nil {
@@ -223,6 +220,13 @@ func enableTimer() error {
 }
 
 func runUninstall(args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
 	p, err := installPaths()
 	if err != nil {
 		return err
@@ -367,7 +371,7 @@ func findEntry(s cache.Store, prefix string) (*cache.Entry, error) {
 
 func runCache(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: cache list|show ID|rm ID|clear")
+		return errors.New("usage: cache list|show ID|rm ID|clear|dir")
 	}
 	sub, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("cache", flag.ContinueOnError)
@@ -407,13 +411,9 @@ func runCache(args []string) error {
 			e.Result.Distro, e.ScannedAt.Local().Format(time.DateTime), e.ScannerImage, e.DBDigest)
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(w, "ID\tCVSS\tSEVERITY\tPACKAGE\tVERSION\tFIX\tBLOCKS")
-		blocking := map[string]bool{}
-		for _, f := range policy.Blocking(e.Result.Findings) {
-			blocking[f.ID+f.Package] = true
-		}
 		for _, f := range e.Result.Findings {
 			b := ""
-			if blocking[f.ID+f.Package] {
+			if policy.Blocks(f) {
 				b = "yes"
 			}
 			fmt.Fprintf(w, "%s\t%.1f\t%s\t%s\t%s\t%s\t%s\n", f.ID, f.Score, f.Severity, f.Package, f.Version,

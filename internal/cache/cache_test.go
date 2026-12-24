@@ -1,6 +1,8 @@
 package cache
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -58,6 +60,10 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 	if e, _ := s.Get(id); e != nil {
 		t.Error("entry survived Clear")
+	}
+	os.WriteFile(filepath.Join(s.Dir, id+".json"), []byte(`{"imageId":"x","result":null}`), 0o600)
+	if e, err := s.Get(id); e != nil || err != nil {
+		t.Errorf("malformed entry: %v %v, want a miss", e, err)
 	}
 	if _, err := s.Get("../etc/passwd"); err == nil {
 		t.Error("expected invalid ID to be rejected")

@@ -56,6 +56,7 @@ func TestPolicy(t *testing.T) {
 		{"high threshold", Policy{Threshold: 9.0}, []string{"CVE-2026-0001"}},
 		{"only fixed", Policy{Threshold: 7.0, OnlyFixed: true}, []string{"CVE-2026-0001"}},
 		{"ignore, case-insensitive", Policy{Threshold: 7.0, Ignore: []string{"cve-2026-0001"}}, []string{"CVE-2026-0002"}},
+		{"ignore by related ID", Policy{Threshold: 7.0, Ignore: []string{"CVE-2026-9999"}}, []string{"CVE-2026-0002"}},
 		{"threshold 10 never blocks", Policy{Threshold: 10}, nil},
 	}
 	for _, c := range cases {

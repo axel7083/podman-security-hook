@@ -77,7 +77,7 @@ func (s Store) Get(imageID string) (*Entry, error) {
 		return nil, err
 	}
 	var e Entry
-	if err := json.Unmarshal(b, &e); err != nil {
+	if err := json.Unmarshal(b, &e); err != nil || e.Result == nil || e.ImageID != imageID {
 		return nil, nil // corrupt entry: treat as a miss, it will be overwritten
 	}
 	return &e, nil
