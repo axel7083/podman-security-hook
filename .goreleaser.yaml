@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: podman-security-hook
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: podman-security-hook
+    main: ./cmd/podman-security-hook
+    binary: podman-security-hook
+    env:
+      - CGO_ENABLED=0 # static binary: runs in any podman machine VM, no libc dependency
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }} -X main.commit={{ .ShortCommit }}
+    # Hooks run where podman runs containers: Linux, or the Linux VM of a podman machine on
+    # macOS/Windows. Hosts get the install-machine scripts instead of a binary.
+    goos: [linux]
+    goarch: [amd64, arm64]
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    # No version in the name, so installers can use releases/latest/download/<name>.
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]
+
+release:
+  draft: true
+  extra_files:
+    - glob: scripts/install-machine.sh
+    - glob: scripts/install-machine.ps1
