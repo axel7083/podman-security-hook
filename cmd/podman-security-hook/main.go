@@ -13,8 +13,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -37,13 +39,13 @@ var (
 const usage = `podman-security-hook: block podman containers with vulnerable images.
 
 Usage:
-  podman-security-hook install [--skip-db] [--config FILE]   install the hook for this user (or system-wide as root)
+  podman-security-hook install [--skip-db]                     install the hook for this user (or system-wide as root)
   podman-security-hook uninstall                              remove the hook (keeps the settings file)
   podman-security-hook db update [--config FILE]              pull the scanner image and refresh the vulnerability DB
   podman-security-hook db status [--config FILE]              show the DB version the hook will use
   podman-security-hook last                                   show why the last container was blocked
   podman-security-hook cache list|show ID|rm ID|clear|dir     inspect or reset cached scan results
-  podman-security-hook hook [--config FILE] [--verbose]       run as a precreate hook (called by podman)
+  podman-security-hook hook [--config FILE] [--rootful]       run as a precreate hook (called by podman)
   podman-security-hook version
 `
 
@@ -103,6 +105,7 @@ func loadConfig(fs *flag.FlagSet, args []string) (config.Config, error) {
 
 func runHook(args []string) error {
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
+	rootful := fs.Bool("rootful", false, "podman is rootful (default: detect from the user namespace)")
 	verbose := fs.Bool("verbose", false, "log decisions to stderr")
 	cfg, err := loadConfig(fs, args)
 	h := &hook.Hook{
@@ -116,6 +119,10 @@ func runHook(args []string) error {
 		Ident:   podmanenv.Detect,
 		Scan:    scanner.Scan,
 		OpenTTY: func() (io.WriteCloser, error) { return os.OpenFile("/dev/tty", os.O_WRONLY, 0) },
+	}
+	if *rootful {
+		// The user namespace can't tell rootful podman inside a container from rootless.
+		h.Ident = func() podmanenv.Identity { return podmanenv.Identity{} }
 	}
 	if err != nil {
 		// Unusable settings: fail closed, the hook can't know the user's intent.
@@ -143,7 +150,7 @@ func installPaths() (install.Paths, error) {
 
 func runInstall(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	skipDB := fs.Bool("skip-db", false, "don't pull the scanner image and the vulnerability DB")
+	skipDB := fs.Bool("skip-db", false, "don't wait for the scanner image and vulnerability DB (the timer loads them)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -155,30 +162,76 @@ func runInstall(args []string) error {
 	if err != nil {
 		return err
 	}
-	// Load the DB before enabling the hook: once the hook is active, every container start
-	// needs the DB.
-	if !*skipDB {
-		cfg, err := config.Load(p.Config) // defaults when the file doesn't exist yet
+	cfg, err := config.Load(p.Config) // defaults when the file doesn't exist yet
+	if err != nil {
+		return err
+	}
+	if p.Rootful {
+		// Older versions ignore containers.rootful.conf.d: the hook would silently never run.
+		v, err := podmanOutput(cfg, "version", "--format", "{{.Client.Version}}")
 		if err != nil {
 			return err
 		}
+		major, _, _ := strings.Cut(v, ".")
+		if n, err := strconv.Atoi(major); err != nil || n < 6 {
+			return fmt.Errorf("rootful install needs podman 6 or later, found %s", v)
+		}
+	}
+	// Load the DB before enabling the hook: once the hook is active, every container start
+	// needs the DB.
+	if !*skipDB {
 		if err := dbUpdate(cfg); err != nil {
 			return fmt.Errorf("load the vulnerability DB (hook not installed): %w", err)
 		}
 	}
-	if err := install.Run(p, self, os.Stdout); err != nil {
+	if err := install.Run(p, cfg, self, os.Stdout); err != nil {
 		return err
 	}
+	if err := enableTimer(); err != nil {
+		// The hook itself works without systemd.
+		fmt.Fprintf(os.Stderr, "warning: automatic DB updates are off: %v\nrun `%s db update` regularly instead\n", err, p.Binary)
+	} else {
+		fmt.Println("enabled", install.TimerName, "(DB update at boot and every 12 hours)")
+		if u, err := user.Current(); err == nil && os.Geteuid() != 0 {
+			if _, err := os.Stat("/var/lib/systemd/linger/" + u.Username); err != nil {
+				fmt.Println("note: it runs while you are logged in; to run it from boot: loginctl enable-linger")
+			}
+		}
+	}
 	if *skipDB {
-		fmt.Println("skipped DB: run `podman-security-hook db update` before starting containers")
+		fmt.Printf("skipped DB: containers may be blocked until it is loaded; to load it now: %s db update\n", p.Binary)
 	}
 	return nil
+}
+
+// systemctl talks to the user's systemd for rootless podman, the system one for root.
+func systemctl(args ...string) error {
+	if os.Geteuid() != 0 {
+		args = append([]string{"--user"}, args...)
+	}
+	if out, err := exec.Command("systemctl", args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("systemctl %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func enableTimer() error {
+	if err := systemctl("daemon-reload"); err != nil { // generates the service from the quadlet
+		return err
+	}
+	return systemctl("enable", "--now", install.TimerName)
 }
 
 func runUninstall(args []string) error {
 	p, err := installPaths()
 	if err != nil {
 		return err
+	}
+	if _, err := os.Stat(p.Timer); err == nil {
+		if err := systemctl("disable", "--now", install.TimerName); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+		defer func() { _ = systemctl("daemon-reload") }()
 	}
 	return install.Uninstall(p, os.Stdout)
 }

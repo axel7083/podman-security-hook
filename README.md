@@ -55,24 +55,39 @@ sudo podman-security-hook install  # as root: rootful podman
 
 ### What install does
 
-`install` pulls the scanner image and loads the vulnerability DB first (`--skip-db` to do that later), because
-once the hook is active every container start needs the DB. Then it copies the binary and writes a settings
-file (kept if it already exists) and the hook definition. For rootless podman it also writes a
-`containers.conf.d` drop-in that sets `hooks_dir`; rootless podman loads no hooks without it.
+`install` pulls the scanner image and loads the vulnerability DB first (`--skip-db` to leave that to the timer
+below), because once the hook is active every container start needs the DB. Then it copies the binary and writes a settings
+file (kept if it already exists) and the hook definition. A
+drop-in adds the hook's directory to podman's `hooks_dir`, keeping the default one so other hooks still run.
+
+Rootful installs need podman 6 or later: the drop-in goes in `containers.rootful.conf.d`, because rootless podman
+also reads `/etc/containers/containers.conf.d` and would load the hook for every user.
 
 | | rootless | rootful |
 |---|---|---|
 | binary | `~/.local/libexec/podman-security-hook` | `/usr/local/libexec/podman-security-hook` |
 | settings | `~/.config/podman-security-hook/config.json` | `/etc/podman-security-hook/config.json` |
 | hook JSON | `~/.config/containers/oci/hooks.d/` | `/etc/containers/oci/hooks.d/` |
-| `hooks_dir` drop-in | `~/.config/containers/containers.conf.d/50-podman-security-hook.conf` | not needed |
+| `hooks_dir` drop-in | `~/.config/containers/containers.conf.d/50-podman-security-hook.conf` | `/etc/containers/containers.rootful.conf.d/50-podman-security-hook.conf` |
+| DB update quadlet | `~/.config/containers/systemd/podman-security-hook-db.container` | `/etc/containers/systemd/podman-security-hook-db.container` |
+| DB update timer | `~/.config/systemd/user/podman-security-hook-db.timer` | `/etc/systemd/system/podman-security-hook-db.timer` |
 | cache and reports | `~/.local/share/containers/podman-security-hook/` | `/var/lib/containers/podman-security-hook/` |
 
-Refresh the vulnerability DB regularly, for example from a systemd timer:
+### Automatic DB updates
+
+A [quadlet](https://docs.podman.io/en/latest/markdown/podman-systemd.unit.5.html) runs `grype db update`, and a
+systemd timer starts it shortly after boot and every 12 hours (00:00 and 12:00). A failed update is retried after
+10 minutes.
 
 ```sh
-podman-security-hook db update
+systemctl --user list-timers podman-security-hook-db.timer    # without --user for rootful
+systemctl --user start podman-security-hook-db.service        # update now
+journalctl --user -u podman-security-hook-db
 ```
+
+- Rootless: user timers only run while you are logged in. `loginctl enable-linger` makes them run from boot.
+- The quadlet copies `scannerImage` and `dbVolume` from the settings: run `install` again after changing them.
+- Without systemd, `install` prints a warning; run `podman-security-hook db update` regularly instead.
 
 ## Commands
 
@@ -82,7 +97,7 @@ uninstall                         remove the hook (keeps the settings file)
 db update | db status             refresh / show the vulnerability DB
 last                              show why the last container was blocked
 cache list | show ID | rm ID | clear | dir
-hook [--config FILE] [--verbose]  the hook itself (called by podman)
+hook [--config FILE] [--rootful] [--verbose]  the hook itself (called by podman)
 version
 ```
 
@@ -187,11 +202,11 @@ can read.
 - A `dir:` scan uses grype's directory catalogers, which also read lockfiles and manifests (`package-lock.json`,
   `requirements.txt`). Those can report packages that aren't installed. We found no grype setting to
   force the image catalogers.
-- Only tested end to end on a Linux host with rootless podman 6.2. The machine installer scripts are **untested**:
-  no install into a podman machine has completed yet, and the PowerShell script is only syntax-checked. Rootful
-  podman is untested too.
+- Tested with podman 6.2 on Linux: rootless on a host, and rootless and rootful in a systemd container. The
+  machine installer scripts are **untested**: no install into a podman machine has completed yet, and the
+  PowerShell script is only syntax-checked.
 - With the default `onScanError: block`, new images are blocked when the scan can't run. That includes grype
-  rejecting a vulnerability DB it considers too old, so refresh the DB regularly.
+  rejecting a vulnerability DB it considers too old, for example after a long time offline.
 - Findings without a CVSS score count as 0 and never block.
 - `db update` writes the DB volume while hooks may read it.
 

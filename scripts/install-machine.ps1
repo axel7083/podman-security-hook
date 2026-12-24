@@ -28,7 +28,7 @@ param(
     [string] $Version = 'latest',
     # Local Linux binary to use instead of downloading (must match the VM architecture).
     [string] $Binary,
-    # Don't pull the scanner image and the vulnerability DB.
+    # Don't wait for the scanner image and vulnerability DB (a timer loads them).
     [switch] $SkipDb,
     # Remove the hook instead.
     [switch] $Uninstall

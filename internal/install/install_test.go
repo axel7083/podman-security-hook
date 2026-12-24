@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/axel7083/podman-security-hook/internal/config"
 )
 
 func TestRunWritesFiles(t *testing.T) {
@@ -15,7 +17,7 @@ func TestRunWritesFiles(t *testing.T) {
 	os.WriteFile(self, []byte("#!/bin/true\n"), 0o755)
 
 	var out strings.Builder
-	if err := Run(p, self, &out); err != nil {
+	if err := Run(p, config.Default(), self, &out); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(p.HooksDir, HookFileName))
@@ -38,13 +40,13 @@ func TestRunWritesFiles(t *testing.T) {
 	if st, err := os.Stat(p.Binary); err != nil || st.Mode()&0o111 == 0 {
 		t.Errorf("binary not installed executable: %v", err)
 	}
-	if d, _ := os.ReadFile(p.DropIn); !strings.Contains(string(d), `hooks_dir = ["`+p.HooksDir+`"]`) {
+	if d, _ := os.ReadFile(p.DropIn); !strings.Contains(string(d), `hooks_dir = ["`+p.HooksDir+`", {append=true}]`) {
 		t.Errorf("drop-in = %s", d)
 	}
 
 	// A user-edited settings file survives a reinstall.
 	os.WriteFile(p.Config, []byte(`{"threshold":9}`), 0o644)
-	if err := Run(p, self, &out); err != nil {
+	if err := Run(p, config.Default(), self, &out); err != nil {
 		t.Fatal(err)
 	}
 	if c, _ := os.ReadFile(p.Config); string(c) != `{"threshold":9}` {
@@ -54,7 +56,37 @@ func TestRunWritesFiles(t *testing.T) {
 	if err := Uninstall(p, &out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(p.Binary); !os.IsNotExist(err) {
-		t.Error("binary not removed")
+	for _, f := range []string{p.Binary, p.Quadlet, p.Timer, p.DropIn} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("%s not removed", f)
+		}
+	}
+}
+
+// Rootless podman reads /etc/containers/containers.conf.d too, so a rootful install there
+// would enable the hook for every user.
+func TestRootfulDoesNotAffectRootless(t *testing.T) {
+	p := DefaultPaths(false, "")
+	if filepath.Dir(p.DropIn) != "/etc/containers/containers.rootful.conf.d" {
+		t.Errorf("drop-in = %s", p.DropIn)
+	}
+	b, err := HookJSON(p)
+	if err != nil || !strings.Contains(string(b), `"--rootful"`) {
+		t.Errorf("hook JSON = %s, %v", b, err)
+	}
+}
+
+func TestQuadletFollowsSettings(t *testing.T) {
+	cfg := config.Default()
+	cfg.ScannerImage, cfg.DBVolume = "example.com/grype@sha256:abc", "my-db"
+	q := QuadletContent(cfg)
+	for _, want := range []string{
+		"Image=example.com/grype@sha256:abc\n",
+		"Volume=my-db:/db\n",
+		"Annotation=io.podman-security-hook.skip=true\n", // or the hook blocks its own DB update
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("missing %q in:\n%s", want, q)
+		}
 	}
 }

@@ -12,7 +12,7 @@
 #   --mode MODE         auto (default: follow the machine's rootful setting), rootless, rootful, both
 #   --version VERSION   release tag, e.g. v0.1.0 (default: latest)
 #   --binary PATH       use this local Linux binary instead of downloading (must match the VM arch)
-#   --skip-db           don't pull the scanner image and the vulnerability DB
+#   --skip-db           don't wait for the scanner image and vulnerability DB (a timer loads them)
 #   --uninstall         remove the hook instead
 set -eu
 
