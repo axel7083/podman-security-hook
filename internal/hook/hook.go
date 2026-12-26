@@ -277,6 +277,8 @@ func (i *invocation) block(err error) error {
 
 const maxListed = 10
 
+const updateHint = "Fix: update the image. Pull a newer version or tag, or rebuild it on an up-to-date base image (podman build --pull=always --no-cache ...)"
+
 func (i *invocation) blocked(blocking []scanner.Finding) {
 	var msg bytes.Buffer
 	what := "image"
@@ -295,6 +297,8 @@ func (i *invocation) blocked(blocking []scanner.Finding) {
 		}
 		fmt.Fprintf(&msg, "  %-20s %4.1f %-9s %s %s%s\n", f.ID, f.Score, f.Severity, f.Package, f.Version, fix)
 	}
+	// Before the bypass, and explicit: coding agents work around the block when no fix is suggested.
+	fmt.Fprintf(&msg, "%s\n", updateHint)
 	fmt.Fprintf(&msg, "Details: podman-security-hook last\n")
 	i.skipHint(&msg)
 	i.notify(msg.Bytes())

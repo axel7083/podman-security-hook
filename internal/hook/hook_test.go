@@ -124,6 +124,10 @@ func TestBlockReportsAndCaches(t *testing.T) {
 		if !strings.Contains(w.String(), "CVE-2026-1") || !strings.Contains(w.String(), "alpine") {
 			t.Errorf("verdict missing from output: %q", w.String())
 		}
+		fix, bypass := strings.Index(w.String(), updateHint), strings.Index(w.String(), "Bypass")
+		if fix < 0 || bypass < fix {
+			t.Errorf("the update suggestion must come before the bypass: %q", w.String())
+		}
 	}
 	r, err := LastReport(ReportsDir(StateDir(f.cfg, f.root)))
 	if err != nil || r == nil || r.ContainerID != ctrID || len(r.Blocking) != 1 {
