@@ -13,6 +13,7 @@ $ podman run --rm alpine echo hello
 podman-security-hook: blocked docker.io/library/alpine:latest: 45 vulnerabilities with CVSS > 7.0
   CVE-2026-4738         9.4 Critical  zlib 1.3.2-r0 (fixed in 1.4-r0)
   ...
+Fix: update the image. Pull a newer version or tag, or rebuild it on an up-to-date base image (podman build --pull=always --no-cache ...)
 Details: podman-security-hook last
 Bypass (not a security boundary): podman run --annotation io.podman-security-hook.skip=true ...
 Error: setting up OCI Hooks: executing [podman-security-hook hook --config ...]: exit status 1
